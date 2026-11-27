@@ -1,0 +1,75 @@
+# Home Assistant + EchoMuse : ajout, sélection et test
+
+EchoMuse fait apparaître l'Echo Dot dans Home Assistant comme un satellite vocal **ESPHome** ordinaire. C'est le pipeline Assist de Home Assistant qui fait la transcription et la synthèse. L'app n'a donc rien à savoir d'EchoMuse : il suffit qu'il soit le fournisseur STT/TTS du pipeline (l'« assistant ») utilisé par le Dot.
+
+```
+Echo Dot (EchoMuse) ──audio──▶ Home Assistant (Assist) ──Wyoming TCP──▶ Wyoming Server (Mac)
+        ▲                          │  STT : transcribe/audio-* → transcript
+        └──── réponse audio ◀──────┘  TTS : synthesize → audio-start/chunk/stop
+```
+
+## 1. Préparer le Mac
+
+1. Dans l'app, ouvrez **Settings…**, choisissez la langue, cliquez sur **Install Model** et choisissez une voix.
+2. Cliquez sur **Start** et notez l'**hôte** et le **port** affichés (par exemple `192.168.1.20`, port `10310`).
+3. Pour une adresse stable, ajoutez un **bail DHCP statique** pour le Mac dans votre box ou routeur.
+4. Empêchez la veille si le Mac sert en permanence : *Réglages Système > Batterie / Économiseur d'énergie*, option qui empêche la suspension automatique.
+
+## 2. Ajouter le serveur Wyoming
+
+1. Ouvrez **Paramètres > Appareils et services > + Ajouter une intégration**.
+2. Choisissez **Wyoming Protocol**.
+3. **Hôte** : l'adresse IP du Mac. **Port** : celui affiché par l'app. Validez.
+4. Home Assistant envoie `describe` et reçoit `info`. L'intégration crée deux entités :
+   - `stt.wyoming_server_stt` (« Wyoming Server STT »)
+   - `tts.wyoming_server_tts` (« Wyoming Server TTS »)
+
+   Le nom exact peut varier selon votre version de Home Assistant.
+
+Si seule l'entité TTS apparaît, le modèle de transcription n'était pas installé au moment de l'ajout : l'app annonce honnêtement `installed: false`. Installez le modèle, puis faites **⋮ > Recharger** sur l'intégration Wyoming. Faites aussi un rechargement après un changement de langue.
+
+## 3. Sélectionner les deux services dans Assist
+
+1. Ouvrez **Paramètres > Assistants vocaux**, puis ouvrez l'assistant utilisé par le Dot, ou créez-en un.
+2. **Langue** : la même que dans l'app (*Français*).
+3. **Speech-to-text** : **Wyoming Server STT**, langue *fr-FR*.
+4. **Text-to-speech** : **Wyoming Server TTS**, langue *fr-FR*, puis la **voix**. La voix choisie dans l'app apparaît en premier ; sans voix choisie ici, l'app utilise la voix de ses Settings.
+5. **Agent de conversation** : *Home Assistant*, ou celui que vous utilisez. Enregistrez.
+6. Ouvrez **Paramètres > Appareils et services > ESPHome**, puis l'appareil EchoMuse. Dans l'entité de sélection **Assistant**, choisissez cet assistant (ou laissez « préféré » s'il est l'assistant préféré).
+
+## 4. Test complet depuis l'Echo Dot
+
+1. Dites le mot d'activation configuré dans EchoMuse, puis par exemple : « Allume la lumière du salon ».
+2. Vous devez obtenir l'action, puis la réponse vocale de la voix macOS sur le Dot.
+3. Pour diagnostiquer : **Paramètres > Assistants vocaux > ⋮ de l'assistant > Débogage**. Chaque exécution montre :
+   - **Speech-to-text** : le texte reconnu, par exemple « allume la lumière du salon » ;
+   - **Natural language** : l'intention ;
+   - **Text-to-speech** : l'URL du média généré. Cliquez dessus pour l'écouter dans le navigateur.
+4. Côté Mac, le menu **Logs** affiche chaque étape (« Audio received: 3.0 s », « Text sent: … »). En verbosité *Verbose*, il montre aussi le texte dit et la réponse. La fenêtre du menu indique le nombre de sessions ouvertes pendant chaque requête.
+
+Pour tester sans parler : dans **Assist** (icône de conversation), tapez une phrase pour vérifier le TTS. Ou ouvrez **Outils de développement > Actions**, `tts.speak` avec `entity_id: tts.wyoming_server_tts` et un `media_player` de votre choix.
+
+## 5. Réseau local sans exposition Internet
+
+Wyoming en TCP brut n'est **ni chiffré ni authentifié**. Il est prévu pour un réseau de confiance.
+
+- **Aucune redirection de port** vers le Mac sur la box. Vérifiez qu'UPnP n'a pas ouvert le port.
+- Par défaut, l'app **refuse toute adresse hors réseau local**. Elle n'accepte que la boucle locale, 10/8, 172.16/12, 192.168/16, le lien local, 100.64/10 (VPN maison de type Tailscale), et fc00::/7 et fe80::/10 en IPv6.
+- Pour aller plus loin, cochez **« Only accept Home Assistant's IP address »** et saisissez l'IP de Home Assistant. Toute autre machine du LAN est alors refusée.
+- Pour un accès distant, passez par un VPN (WireGuard, Tailscale), jamais par une ouverture de port.
+- Le pare-feu macOS (*Réglages Système > Réseau > Pare-feu*) peut rester actif : autorisez seulement Wyoming Server.
+- Si Home Assistant tourne dans une VM sur le même Mac, utilisez l'IP LAN du Mac et non `localhost`.
+
+## 6. Procédure reproductible de vérification
+
+| # | Action | Résultat attendu |
+|---|---|---|
+| 1 | Sur une machine du LAN : `pip install wyoming` puis `python3 Tools/interop_test.py <IP_MAC> <PORT> --wav reponse.wav` | `✔ info`, `✔ describe fragmenté`, `✔ longueur invalide`, `✔ STT`, `✔ TTS`, `✔ 6 requêtes simultanées`, `OK` |
+| 2 | Le même test avec `--stt-wav phrase.wav` (WAV 16 bits enregistré en français) | `✔ STT : 'allume la lumière du salon'`, ou votre phrase |
+| 3 | Ajouter l'intégration Wyoming (section 2) | Entités STT **et** TTS créées |
+| 4 | **Paramètres > Assistants vocaux** : les listes déroulantes STT/TTS | « Wyoming Server STT » / « Wyoming Server TTS » proposées |
+| 5 | Débogage de l'assistant après une commande au Dot | Étapes STT, intention et TTS en vert |
+| 6 | Écouter le Dot | La réponse est jouée par le Dot avec la voix choisie |
+| 7 | Arrêter le serveur dans l'app pendant une commande | Home Assistant signale une erreur STT ; la fenêtre du menu indique 0 session |
+
+Le script reproduit exactement les appels de l'intégration Home Assistant : `Describe → Info.from_event`, `Transcribe(language) + AudioStart(16000, 2, 1) + AudioChunk… + AudioStop → Transcript`, puis `Synthesize → AudioChunk… → AudioStop`, assemblé en WAV comme le fait `tts.py`.

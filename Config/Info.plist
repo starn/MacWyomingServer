@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>LSUIElement</key>
+	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Wyoming Server answers Home Assistant voice requests and optionally connects Echo Dot voice satellites on your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_emcontroller._tcp</string>
+		<string>_esphomelib._tcp</string>
+	</array>
+</dict>
+</plist>

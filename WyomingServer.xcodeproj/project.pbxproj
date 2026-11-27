@@ -1,0 +1,584 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 110;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5EC0A0000000000000000001 /* WyomingKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5EC0A0000000000000000002 /* WyomingKit */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		28CAFF7830B8177600C3BAD3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 28CAFF6230B8177400C3BAD3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 28CAFF6930B8177400C3BAD3;
+			remoteInfo = WyomingServer;
+		};
+		28CAFF8230B8177600C3BAD3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 28CAFF6230B8177400C3BAD3 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 28CAFF6930B8177400C3BAD3;
+			remoteInfo = WyomingServer;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		28CAFF6A30B8177400C3BAD3 /* WyomingServer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WyomingServer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		28CAFF7730B8177600C3BAD3 /* WyomingServerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WyomingServerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		28CAFF8130B8177600C3BAD3 /* WyomingServerUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WyomingServerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		28CAFF6C30B8177400C3BAD3 /* WyomingServer */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WyomingServer;
+			sourceTree = "<group>";
+		};
+		28CAFF7A30B8177600C3BAD3 /* WyomingServerTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WyomingServerTests;
+			sourceTree = "<group>";
+		};
+		28CAFF8430B8177600C3BAD3 /* WyomingServerUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WyomingServerUITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		28CAFF6730B8177400C3BAD3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				5EC0A0000000000000000001 /* WyomingKit in Frameworks */,
+			);
+		};
+		28CAFF7430B8177600C3BAD3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
+		28CAFF7E30B8177600C3BAD3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		28CAFF6130B8177400C3BAD3 = {
+			isa = PBXGroup;
+			children = (
+				28CAFF6C30B8177400C3BAD3 /* WyomingServer */,
+				28CAFF7A30B8177600C3BAD3 /* WyomingServerTests */,
+				28CAFF8430B8177600C3BAD3 /* WyomingServerUITests */,
+				28CAFF6B30B8177400C3BAD3 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		28CAFF6B30B8177400C3BAD3 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				28CAFF6A30B8177400C3BAD3 /* WyomingServer.app */,
+				28CAFF7730B8177600C3BAD3 /* WyomingServerTests.xctest */,
+				28CAFF8130B8177600C3BAD3 /* WyomingServerUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		28CAFF6930B8177400C3BAD3 /* WyomingServer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 28CAFF8930B8177600C3BAD3 /* Build configuration list for PBXNativeTarget "WyomingServer" */;
+			buildPhases = (
+				28CAFF6630B8177400C3BAD3 /* Sources */,
+				28CAFF6730B8177400C3BAD3 /* Frameworks */,
+				28CAFF6830B8177400C3BAD3 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				28CAFF6C30B8177400C3BAD3 /* WyomingServer */,
+			);
+			name = WyomingServer;
+			packageProductDependencies = (
+				5EC0A0000000000000000002 /* WyomingKit */,
+			);
+			productName = WyomingServer;
+			productReference = 28CAFF6A30B8177400C3BAD3 /* WyomingServer.app */;
+			productType = "com.apple.product-type.application";
+		};
+		28CAFF7630B8177600C3BAD3 /* WyomingServerTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 28CAFF8C30B8177600C3BAD3 /* Build configuration list for PBXNativeTarget "WyomingServerTests" */;
+			buildPhases = (
+				28CAFF7330B8177600C3BAD3 /* Sources */,
+				28CAFF7430B8177600C3BAD3 /* Frameworks */,
+				28CAFF7530B8177600C3BAD3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				28CAFF7930B8177600C3BAD3 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				28CAFF7A30B8177600C3BAD3 /* WyomingServerTests */,
+			);
+			name = WyomingServerTests;
+			productName = WyomingServerTests;
+			productReference = 28CAFF7730B8177600C3BAD3 /* WyomingServerTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		28CAFF8030B8177600C3BAD3 /* WyomingServerUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 28CAFF8F30B8177600C3BAD3 /* Build configuration list for PBXNativeTarget "WyomingServerUITests" */;
+			buildPhases = (
+				28CAFF7D30B8177600C3BAD3 /* Sources */,
+				28CAFF7E30B8177600C3BAD3 /* Frameworks */,
+				28CAFF7F30B8177600C3BAD3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				28CAFF8330B8177600C3BAD3 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				28CAFF8430B8177600C3BAD3 /* WyomingServerUITests */,
+			);
+			name = WyomingServerUITests;
+			productName = WyomingServerUITests;
+			productReference = 28CAFF8130B8177600C3BAD3 /* WyomingServerUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		28CAFF6230B8177400C3BAD3 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					28CAFF6930B8177400C3BAD3 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					28CAFF7630B8177600C3BAD3 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 28CAFF6930B8177400C3BAD3;
+					};
+					28CAFF8030B8177600C3BAD3 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = 28CAFF6930B8177400C3BAD3;
+					};
+				};
+			};
+			buildConfigurationList = 28CAFF6530B8177400C3BAD3 /* Build configuration list for PBXProject "WyomingServer" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 28CAFF6130B8177400C3BAD3;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5EC0A0000000000000000003 /* XCLocalSwiftPackageReference "Packages/WyomingKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 28CAFF6B30B8177400C3BAD3 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				28CAFF6930B8177400C3BAD3 /* WyomingServer */,
+				28CAFF7630B8177600C3BAD3 /* WyomingServerTests */,
+				28CAFF8030B8177600C3BAD3 /* WyomingServerUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		28CAFF6830B8177400C3BAD3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		28CAFF7530B8177600C3BAD3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		28CAFF7F30B8177600C3BAD3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		28CAFF6630B8177400C3BAD3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		28CAFF7330B8177600C3BAD3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		28CAFF7D30B8177600C3BAD3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		28CAFF7930B8177600C3BAD3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 28CAFF6930B8177400C3BAD3 /* WyomingServer */;
+			targetProxy = 28CAFF7830B8177600C3BAD3 /* PBXContainerItemProxy */;
+		};
+		28CAFF8330B8177600C3BAD3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 28CAFF6930B8177400C3BAD3 /* WyomingServer */;
+			targetProxy = 28CAFF8230B8177600C3BAD3 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		28CAFF8730B8177600C3BAD3 /* Debug configuration for PBXProject "WyomingServer" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = Z6QPADZDF2;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		28CAFF8830B8177600C3BAD3 /* Release configuration for PBXProject "WyomingServer" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = Z6QPADZDF2;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		28CAFF8A30B8177600C3BAD3 /* Debug configuration for PBXNativeTarget "WyomingServer" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/WyomingServer.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = Z6QPADZDF2;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Wyoming Server";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Used only by the Test window to record a phrase and send it to the built-in Wyoming server. Recordings are never stored.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = fr.starn.WyomingServer;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = NO;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		28CAFF8B30B8177600C3BAD3 /* Release configuration for PBXNativeTarget "WyomingServer" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/WyomingServer.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = Z6QPADZDF2;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_INCOMING_NETWORK_CONNECTIONS = YES;
+				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Wyoming Server";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Used only by the Test window to record a phrase and send it to the built-in Wyoming server. Recordings are never stored.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = fr.starn.WyomingServer;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = NO;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		28CAFF8D30B8177600C3BAD3 /* Debug configuration for PBXNativeTarget "WyomingServerTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = Z6QPADZDF2;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = fr.starn.WyomingServerTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/WyomingServer.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/WyomingServer";
+			};
+			name = Debug;
+		};
+		28CAFF8E30B8177600C3BAD3 /* Release configuration for PBXNativeTarget "WyomingServerTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = Z6QPADZDF2;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = fr.starn.WyomingServerTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/WyomingServer.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/WyomingServer";
+			};
+			name = Release;
+		};
+		28CAFF9030B8177600C3BAD3 /* Debug configuration for PBXNativeTarget "WyomingServerUITests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = Z6QPADZDF2;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = fr.starn.WyomingServerUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = WyomingServer;
+			};
+			name = Debug;
+		};
+		28CAFF9130B8177600C3BAD3 /* Release configuration for PBXNativeTarget "WyomingServerUITests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = Z6QPADZDF2;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = fr.starn.WyomingServerUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = WyomingServer;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		28CAFF6530B8177400C3BAD3 /* Build configuration list for PBXProject "WyomingServer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				28CAFF8730B8177600C3BAD3 /* Debug configuration for PBXProject "WyomingServer" */,
+				28CAFF8830B8177600C3BAD3 /* Release configuration for PBXProject "WyomingServer" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		28CAFF8930B8177600C3BAD3 /* Build configuration list for PBXNativeTarget "WyomingServer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				28CAFF8A30B8177600C3BAD3 /* Debug configuration for PBXNativeTarget "WyomingServer" */,
+				28CAFF8B30B8177600C3BAD3 /* Release configuration for PBXNativeTarget "WyomingServer" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		28CAFF8C30B8177600C3BAD3 /* Build configuration list for PBXNativeTarget "WyomingServerTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				28CAFF8D30B8177600C3BAD3 /* Debug configuration for PBXNativeTarget "WyomingServerTests" */,
+				28CAFF8E30B8177600C3BAD3 /* Release configuration for PBXNativeTarget "WyomingServerTests" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		28CAFF8F30B8177600C3BAD3 /* Build configuration list for PBXNativeTarget "WyomingServerUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				28CAFF9030B8177600C3BAD3 /* Debug configuration for PBXNativeTarget "WyomingServerUITests" */,
+				28CAFF9130B8177600C3BAD3 /* Release configuration for PBXNativeTarget "WyomingServerUITests" */,
+			);
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5EC0A0000000000000000003 /* XCLocalSwiftPackageReference "Packages/WyomingKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/WyomingKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5EC0A0000000000000000002 /* WyomingKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = WyomingKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 28CAFF6230B8177400C3BAD3 /* Project object */;
+	validationLevel = 1;
+}
