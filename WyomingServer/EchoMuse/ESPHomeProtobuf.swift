@@ -4,7 +4,7 @@ import Foundation
 struct ESPHomeProtobuf {
     private(set) var encoded = Data()
     private var numbers: [Int: UInt64] = [:]
-    private var blobs: [Int: Data] = [:]
+    private var blobs: [Int: [Data]] = [:]
 
     init() {}
 
@@ -22,7 +22,7 @@ struct ESPHomeProtobuf {
                 let bytes = try Self.readVarint(data, position: &position)
                 guard bytes <= data.endIndex - position else { throw EchoMuseFailure("Truncated ESPHome protobuf field.") }
                 let end = position + Int(bytes)
-                blobs[field] = Data(data[position..<end])
+                blobs[field, default: []].append(Data(data[position..<end]))
                 position = end
             case 5: position += 4
             default: throw EchoMuseFailure("Unsupported ESPHome protobuf wire type.")
@@ -32,7 +32,20 @@ struct ESPHomeProtobuf {
     }
 
     func number(_ field: Int) -> UInt64 { numbers[field, default: 0] }
-    func bytes(_ field: Int) -> Data? { blobs[field] }
+    func bytes(_ field: Int) -> Data? { blobs[field]?.last }
+
+    /// VoiceAssistantEventResponse carries repeated name/value pairs in field 2.
+    /// Only expose the error code, since the message may include private pipeline data.
+    var assistErrorCode: String? {
+        for blob in blobs[2] ?? [] {
+            guard let pair = try? Self(decoding: blob), pair.bytes(1) == Data("code".utf8),
+                  let code = pair.bytes(2), (1...80).contains(code.count),
+                  code.allSatisfy({ (97...122).contains($0) || (65...90).contains($0) ||
+                      (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { continue }
+            return String(decoding: code, as: UTF8.self)
+        }
+        return nil
+    }
 
     mutating func number(_ field: Int, _ value: UInt64) {
         guard value != 0 else { return }

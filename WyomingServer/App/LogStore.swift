@@ -41,11 +41,25 @@ struct LogEntry: Identifiable, Hashable {
 @MainActor
 @Observable
 final class LogStore {
-    private(set) var entries: [LogEntry] = []
-    @ObservationIgnored private let capacity = 1_000
+    static let capacity = 1_000
+    static let messageByteLimit = 4_096
+
+    @ObservationIgnored private var buffer = [LogEntry?](repeating: nil, count: LogStore.capacity)
+    @ObservationIgnored private var nextIndex = 0
+    @ObservationIgnored private var count = 0
+    private var latestID: UUID?
+
+    var entries: [LogEntry] {
+        guard latestID != nil else { return [] }
+        let firstIndex = (nextIndex - count + Self.capacity) % Self.capacity
+        return (0..<count).compactMap { buffer[(firstIndex + $0) % Self.capacity] }
+    }
 
     func clear() {
-        entries.removeAll()
+        buffer = [LogEntry?](repeating: nil, count: Self.capacity)
+        nextIndex = 0
+        count = 0
+        latestID = nil
     }
 
     func info(_ message: String, verbosity: LogVerbosity) {
@@ -108,10 +122,20 @@ final class LogStore {
     }
 
     private func append(_ level: LogEntry.Level, _ message: String) {
-        entries.append(LogEntry(date: Date(), level: level, message: message))
-        if entries.count > capacity {
-            entries.removeFirst(entries.count - capacity)
-        }
+        let entry = LogEntry(date: Date(), level: level, message: Self.bounded(message))
+        buffer[nextIndex] = entry
+        nextIndex = (nextIndex + 1) % Self.capacity
+        count = min(count + 1, Self.capacity)
+        latestID = entry.id
+    }
+
+    private static func bounded(_ message: String) -> String {
+        let bytes = message.utf8.prefix(messageByteLimit + 1)
+        guard bytes.count > messageByteLimit else { return message }
+        let suffix = "…"
+        var end = bytes.index(bytes.startIndex, offsetBy: messageByteLimit - suffix.utf8.count)
+        while bytes[end] & 0xC0 == 0x80 { bytes.formIndex(before: &end) }
+        return String(decoding: bytes[..<end], as: UTF8.self) + suffix
     }
 
     static func seconds(_ value: TimeInterval) -> String {

@@ -4,3 +4,16 @@ DerivedData/
 .build/
 .swiftpm/
 *.xcuserstate
+/Config/Signing.local.xcconfig
+
+# Local credentials and signing artifacts
+.env
+.env.*
+*.pem
+*.key
+*.cer
+*.crt
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile

@@ -18,17 +18,30 @@ final class VoiceServiceState: ServiceDescriptionProvider, @unchecked Sendable {
     /// stable choice and the voice is managed here.
     static let serverDefaultVoiceID = "server-default"
 
+    private static let knownLanguageTags = Locale.availableIdentifiers.map {
+        Locale(identifier: $0).identifier(.bcp47)
+    }
+
     func update(language: String, sttInstalled: Bool, voices: [VoiceOption], selectedVoiceID: String?) {
-        // One stable entry: its name never changes, so the choice saved in Home Assistant
-        // stays valid when the voice is changed in the app.
+        let baseLanguage = Locale.Language(identifier: language).languageCode?.identifier ?? language
+        let transcriptionAliases = [baseLanguage] + Self.knownLanguageTags.filter {
+            ServiceDescription.primaryLanguageMatches($0, language)
+        }
+        let voiceLanguages = voices.map(\.language)
+        let synthesisAliases = transcriptionAliases + voiceLanguages + voiceLanguages.compactMap {
+            Locale.Language(identifier: $0).languageCode?.identifier
+        }
+        // The speaker's locale selects pronunciation; the wire voice ID stays stable.
         let described = voices.isEmpty ? [] : [
             VoiceDescription(
                 id: Self.serverDefaultVoiceID,
                 displayName: "Server default (set in the Wyoming Server app)",
-                language: language)
+                language: language,
+                languageAliases: synthesisAliases)
         ]
         lock.lock()
         description.language = language
+        description.transcriptionLanguageAliases = transcriptionAliases
         description.sttInstalled = sttInstalled
         description.voices = described
         configuredVoiceID = selectedVoiceID
@@ -61,6 +74,7 @@ final class VoiceServiceState: ServiceDescriptionProvider, @unchecked Sendable {
         }
         return AVSpeechSynthesisVoice(language: language)
             ?? VoiceCatalog.usableVoices().first { ServiceDescription.primaryLanguageMatches($0.language, language) }
+            ?? VoiceCatalog.usableVoices().first
     }
 }
 

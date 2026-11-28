@@ -11,8 +11,11 @@ struct DiscoveredEchoDot: Identifiable, Equatable {
 
 @MainActor
 final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
+    @MainActor
     private final class Dot {
         let control: EchoMuseSocket
+        let supportsLEDAnimation: Bool
+        let supportsWakeModels: Bool
         var audio: EchoMuseSocket?
         var listenState = "unknown"
         var lastSession: UInt32?
@@ -20,7 +23,33 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         var earlyAudio: [Data] = []
         var earlySince = ContinuousClock.now
 
-        init(control: EchoMuseSocket) { self.control = control }
+        init(control: EchoMuseSocket, capabilities: [String]) {
+            self.control = control
+            supportsLEDAnimation = capabilities.contains("led_anim")
+            supportsWakeModels = capabilities.contains("oww_shadow")
+        }
+
+        func clearRing() {
+            setRing(0, timeout: 0)
+        }
+
+        func setRing(_ color: Int, listening: Bool = false, timeout: Int) {
+            if supportsLEDAnimation {
+                let animation = timeout == 0 ? ["pattern": "off"]
+                    : EchoMuseRingColors.animation(color, listening: listening, timeout: timeout)
+                control.sendJSON(["type": "led_anim", "anim": animation])
+            } else {
+                let rgb = EchoMuseRingColors.rgb(color)
+                let leds = (0..<12).map { ["id": $0, "r": rgb[0], "g": rgb[1], "b": rgb[2]] }
+                control.sendJSON(["type": "leds", "leds": leds, "listening": listening])
+            }
+        }
+
+        func closeListen(session: UInt32, reason: String) {
+            control.sendJSON(["type": "listen_close", "session": session, "reason": reason])
+            // EchoMuse closes the microphone gate and leaves the ring under controller control.
+            clearRing()
+        }
     }
 
     private final class Turn {
@@ -39,10 +68,13 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         var expectsReply = false
         var receivingReply = false
         var playbackOpen = false
+        var replyRingShown = false
         var replyBytes = 0
         var speechSeconds = 0.0
         var silenceSeconds = 0.0
         var audioBytes = 0
+        var microphoneEnergy = 0.0
+        var loudestFrameRMS = 0.0
 
         init(deviceID: String, session: UInt32, socket: EchoMuseSocket, assistant: ESPHomeConnection) {
             self.deviceID = deviceID
@@ -66,6 +98,9 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
     private let configuration: EchoMuseConfiguration
     private var link: EchoMuseConfiguration.Link
     private var bannedIDs: Set<String>
+    private var ringColors: EchoMuseRingColors
+    private var wakeModels: [String: EchoMuseWakeModel]
+    private var dotParameters: EchoMuseDotParameters
     private var satellites: [String: ESPHomeSatellite] = [:]
     private let log: (LogEntry.Level, String) -> Void
     private let state: (Result<UInt16, Error>) -> Void
@@ -73,10 +108,13 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
 
     var onDiscovery: ((DiscoveredEchoDot, String?) -> DiscoveryDecision)?
     var onRegistered: ((DiscoveredEchoDot, Bool) -> Void)?
+    var onWakeUploadAvailability: ((String, Bool) -> Void)?
     private let listener: NWListener
     private let discovery: NetService
     private var sockets: [ObjectIdentifier: EchoMuseSocket] = [:]
     private var dots: [String: Dot] = [:]
+    private var modelUploads: [String: EchoMuseWakeUpload] = [:]
+    private var changingModelIDs = Set<String>()
     private var active: Turn?
     private var stopping = false
     private var lastRejectedAt: ContinuousClock.Instant?
@@ -86,6 +124,9 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         self.configuration = configuration
         link = configuration.link
         bannedIDs = configuration.bannedIDs
+        ringColors = configuration.ringColors
+        wakeModels = configuration.wakeModels
+        dotParameters = configuration.dotParameters
         self.log = log
         self.state = state
         let tls: NWProtocolTLS.Options?
@@ -191,6 +232,83 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         for satellite in satellites.values { satellite.stop() }
     }
 
+    func updateDotParameters(_ parameters: EchoMuseDotParameters, colors: EchoMuseRingColors) {
+        let listeningChanged = ringColors.listening != colors.listening
+        let volumeChanged = dotParameters.volumeLevel != parameters.volumeLevel
+        let configChanged = dotParameters != parameters
+        ringColors = colors
+        dotParameters = parameters
+        for dot in dots.values {
+            let updateListening = listeningChanged && dot.supportsLEDAnimation
+            if configChanged || updateListening {
+                var message = parameters.configuration
+                if updateListening { message["listeningAnim"] = listeningAnimation }
+                dot.control.sendJSON(message)
+            }
+            if volumeChanged { sendVolume(to: dot) }
+        }
+    }
+
+    private func sendVolume(to dot: Dot) {
+        if let level = dotParameters.volumeLevel {
+            dot.control.sendJSON(["type": "volume_set", "level": level])
+        }
+    }
+
+    private var listeningAnimation: [String: Any] {
+        EchoMuseRingColors.animation(ringColors.listening, listening: true, timeout: 30)
+    }
+
+    func uploadWakeModel(_ data: Data, fileName: String, to id: String) async throws -> EchoMuseWakeModel {
+        guard !stopping, let dot = dots[id], dot.supportsWakeModels,
+              dot.listenState == "local", dot.audio != nil else {
+            throw EchoMuseFailure("The Echo Dot must be connected and listening locally before importing a model.")
+        }
+        guard !data.isEmpty, data.count <= EchoMuseWakeModel.maxBytes,
+              modelUploads[id] == nil, active?.deviceID != id else {
+            throw EchoMuseFailure("The model is too large or the Echo Dot is busy. Try again when it is idle.")
+        }
+        let upload = EchoMuseWakeUpload(control: dot.control)
+        modelUploads[id] = upload
+        var previousModel: String?
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(120))
+            if !Task.isCancelled { upload.fail("The Echo Dot model transfer timed out.") }
+        }
+        defer {
+            timeout.cancel()
+            modelUploads.removeValue(forKey: id)
+            changingModelIDs.remove(id)
+            dot.control.sendJSON(["type": "shell_close"])
+            upload.socket?.close()
+        }
+        dot.control.sendJSON(["type": "shell_open"])
+        do {
+            let model = try await upload.install(data, fileName: fileName) { name, previous in
+                guard !stopping, dots[id] === dot, active?.deviceID != id, dot.listenState == "local" else {
+                    throw EchoMuseFailure("The Echo Dot became unavailable or busy during the upload. Try again.")
+                }
+                previousModel = previous
+                changingModelIDs.insert(id)
+                dot.control.sendJSON(["type": "config", "owwModel": name])
+            }
+            guard !stopping, dots[id] === dot, dot.listenState == "local" else {
+                throw EchoMuseFailure("The Echo Dot could not use the new classifier. WyomingServer will reapply the previous model when the Dot is reachable.")
+            }
+            wakeModels[id] = model
+            log(.info, "\(id) wake word model installed and listening locally")
+            return model
+        } catch {
+            if let previousModel {
+                dots[id]?.control.sendJSON(["type": "config", "owwModel": previousModel])
+                if wakeModels[id]?.name != previousModel {
+                    wakeModels[id] = .init(name: previousModel, fileName: URL(fileURLWithPath: previousModel).lastPathComponent)
+                }
+            }
+            throw error
+        }
+    }
+
     private func accept(_ connection: NWConnection) {
         guard case .hostPort(let address, _) = connection.endpoint,
               let bytes = NetworkAddressPolicy.parse(String(describing: address)),
@@ -212,6 +330,15 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             }
         })
         sockets[ObjectIdentifier(socket)] = socket
+        socket.authorizeModelTransfer = { [weak self] id in
+            guard let self, let upload = self.modelUploads[id], upload.socket == nil,
+                  self.dots[id]?.control === upload.control, upload.control.address == address,
+                  !self.bannedIDs.contains(id) else { return false }
+            return true
+        }
+        socket.onModelTransferReady = { [weak self] socket in
+            if let id = socket.deviceID { self?.modelUploads[id]?.attach(socket) }
+        }
         socket.onMessage = { [weak self] in self?.received($0, opcode: $1, payload: $2) }
         socket.onAuthenticationRejected = { [weak self] in
             guard let self, self.lastRejectedAt?.duration(to: .now) ?? .seconds(30) >= .seconds(30) else { return }
@@ -233,6 +360,12 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             socket.sendJSON(["type": "refused"], closeAfter: true)
             return
         }
+        if path == .modelTransfer {
+            guard let upload = modelUploads[id], upload.socket === socket,
+                  opcode == .binary || opcode == .text else { socket.close(); return }
+            upload.receive(payload)
+            return
+        }
         if path == .data, opcode == .binary, let dot = dots[id], dot.audio === socket {
             receivedAudio(payload, from: id, dot: dot)
             return
@@ -242,9 +375,15 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             return
         }
         if path == .data {
-            guard let dot = dots[id], dot.control.address == socket.address,
+            guard let dot = dots[id] else {
+                log(.warning, "\(id) audio identification rejected (control_not_registered)")
+                socket.close()
+                return
+            }
+            guard dot.control.address == socket.address,
                   message["type"] as? String == "identify",
                   message["device_id"] as? String == nil || message["device_id"] as? String == id else {
+                log(.warning, "\(id) audio identification rejected (identity_mismatch)")
                 socket.close()
                 return
             }
@@ -255,6 +394,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
                 previous.close()
             }
             log(.info, "\(id) audio connection ready")
+            onWakeUploadAvailability?(id, dot.supportsWakeModels && dot.listenState == "local")
             return
         }
         guard let type = message["type"] as? String else { return }
@@ -271,9 +411,17 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
                 socket.close()
                 return
             }
-            dots[id] = Dot(control: socket)
+            let capabilities = message["capabilities"] as? [String] ?? []
+            let dot = Dot(control: socket, capabilities: capabilities)
+            dots[id] = dot
             socket.sendJSON(["type": "ack", "device_id": id, "features": ["listen_session"]])
-            socket.sendJSON(["type": "config", "owwOnDevice": "on", "wakeWordEnabled": true, "bargeInEnabled": false])
+            var config = dotParameters.configuration
+            config["owwOnDevice"] = "on"
+            config["bargeInEnabled"] = false
+            if dot.supportsLEDAnimation { config["listeningAnim"] = listeningAnimation }
+            if dot.supportsWakeModels, let model = wakeModels[id] { config["owwModel"] = model.name }
+            socket.sendJSON(config)
+            sendVolume(to: dot)
             let source = String(describing: socket.address)
             let dotIP = EchoMuseConfiguration.localIPv4(source) ?? source
             log(.info, "Echo Dot registered: \(id) · Dot IP \(dotIP)")
@@ -285,13 +433,18 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         case "listen_state":
             let reported = message["state"] as? String
             dot.listenState = ["local", "stream", "degraded"].first { $0 == reported } ?? "unknown"
+            onWakeUploadAvailability?(id, dot.supportsWakeModels && dot.listenState == "local" && dot.audio != nil)
             if dot.listenState == "local" {
                 log(.info, "\(id) wake word ready on the Echo Dot")
             } else if dot.listenState == "degraded" {
                 log(.warning, "\(id) could not start local wake detection; check the wake model on the Dot")
             }
         case "oww_wake":
-            guard let session = Self.sessionID(message) else { return }
+            guard let session = Self.sessionID(message), session != 0 else {
+                log(.info, "\(id) wake declined session=none reason=missing_or_invalid_session listen_state=\(dot.listenState)")
+                if active?.deviceID != id { dot.clearRing() }
+                return
+            }
             wake(id, dot: dot, session: session)
         case "listen_end":
             if active?.deviceID == id, active?.session == Self.sessionID(message), let active {
@@ -354,10 +507,30 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         guard dot.lastSession != session else { return }
         dot.lastSession = session
         defer { dot.earlyAudio.removeAll(); dot.earlySession = nil }
-        guard active == nil, dot.listenState == "local", let audio = dot.audio,
-              let assistant = satellites[id]?.assistant else {
-            dot.control.sendJSON(["type": "listen_close", "session": session, "reason": "busy_or_unavailable"])
-            log(.info, "\(id) wake declined (busy, Echo audio unavailable, or Home Assistant not connected)")
+        let satellite = satellites[id]
+        let context = "\(id) session=\(session)"
+        guard active == nil, dotParameters.wakeWordEnabled, !changingModelIDs.contains(id),
+              dot.listenState == "local", let audio = dot.audio,
+              let assistant = satellite?.assistant else {
+            var reasons: [String] = []
+            if let active {
+                reasons.append("busy(active_dot=\(active.deviceID),active_session=\(active.session))")
+            }
+            if changingModelIDs.contains(id) { reasons.append("changing_wake_model") }
+            if !dotParameters.wakeWordEnabled { reasons.append("wake_word_disabled") }
+            if dot.listenState != "local" { reasons.append("listen_state=\(dot.listenState)") }
+            if dot.audio == nil { reasons.append("dot_audio_unavailable") }
+            if let satellite {
+                if satellite.assistant == nil {
+                    reasons.append(satellite.hasAPIConnection ? "voice_not_subscribed" : "esphome_api_not_connected")
+                }
+            } else { reasons.append("satellite_unavailable") }
+            dot.closeListen(session: session, reason: active == nil ? "busy_or_unavailable" : "busy")
+            if let active, active.deviceID == id, !active.capturing {
+                let isReply = active.replyRingShown
+                dot.setRing(isReply ? ringColors.replying : ringColors.thinking, timeout: isReply ? 120 : 60)
+            }
+            log(.info, "\(context) wake declined reasons=\(reasons.joined(separator: "; "))")
             return
         }
         let turn = Turn(deviceID: id, session: session, socket: audio, assistant: assistant)
@@ -365,14 +538,15 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         assistant.requestVoice(start: true)
         guard active === turn else { return }
         dot.control.sendJSON(["type": "listen_ack", "session": session])
-        log(.info, "\(id) wake accepted; starting Home Assistant Assist over ESPHome")
+        dot.setRing(ringColors.listening, listening: true, timeout: 30)
+        log(.info, "\(context) wake accepted; starting Home Assistant Assist over ESPHome")
         if dot.earlySession == session, dot.earlySince.duration(to: .now) < .seconds(3) {
             for pcm in dot.earlyAudio { feed(pcm, to: turn) }
         }
         turn.deadline = Task { [weak self, weak turn] in
             try? await Task.sleep(for: .seconds(12))
             guard !Task.isCancelled, let self, let turn, self.active === turn, !turn.audioAccepted else { return }
-            self.log(.warning, "\(id) Home Assistant did not acknowledge the turn")
+            self.log(.warning, "\(context) Home Assistant did not acknowledge the turn")
             self.cancelActive(reason: "timeout")
         }
     }
@@ -394,7 +568,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
 
     private func feed(_ pcm: Data, to turn: Turn) {
         guard turn.capturing, active === turn else { return }
-        if turn.audioBytes == 0 { log(.info, "\(turn.deviceID) microphone audio received (16 kHz mono PCM)") }
+        if turn.audioBytes == 0 { log(.info, "\(turn.deviceID) session=\(turn.session) microphone audio received (16 kHz mono PCM)") }
         turn.audioBytes += pcm.count
         if turn.audioAccepted {
             turn.assistant.sendAudio(pcm)
@@ -406,8 +580,11 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             return
         }
         let seconds = Double(pcm.count) / 32000
+        let level = Self.rms(pcm)
+        turn.microphoneEnergy += level * level * Double(pcm.count)
+        turn.loudestFrameRMS = max(turn.loudestFrameRMS, level)
         // Simple fallback when Assist does not produce an end-of-speech event.
-        if Self.rms(pcm) >= 0.006 {
+        if level >= 0.006 {
             turn.speechSeconds += seconds
             turn.silenceSeconds = 0
         } else {
@@ -432,15 +609,24 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         }
     }
 
+    private static func decibelsFS(_ rms: Double) -> String {
+        rms > 0 ? String(format: "%.1f", 20 * log10(rms)) : "-inf"
+    }
+
     private func finishCapture(_ turn: Turn, reason: String, notify: Bool = true) {
         guard active === turn, turn.capturing else { return }
         turn.capturing = false
-        if notify {
-            dots[turn.deviceID]?.control.sendJSON(["type": "listen_close", "session": turn.session, "reason": reason])
+        if let dot = dots[turn.deviceID] {
+            if notify {
+                dot.control.sendJSON(["type": "listen_close", "session": turn.session, "reason": reason])
+            }
+            dot.setRing(ringColors.thinking, timeout: 60)
         }
         if turn.audioAccepted { turn.assistant.sendAudio(end: true) }
         let duration = LogStore.seconds(Double(turn.audioBytes) / 32000)
-        log(.info, "\(turn.deviceID) capture ended (\(duration), \(turn.audioBytes) bytes received)")
+        let meanRMS = turn.audioBytes > 0 ? (turn.microphoneEnergy / Double(turn.audioBytes)).squareRoot() : 0
+        let levels = "mic_rms_dbfs=\(Self.decibelsFS(meanRMS)) mic_loudest_frame_dbfs=\(Self.decibelsFS(turn.loudestFrameRMS))"
+        log(.info, "\(turn.deviceID) session=\(turn.session) capture ended (\(reason), \(duration), \(turn.audioBytes) bytes received) \(levels)")
     }
 
     private func handleVoice(_ peer: ESPHomeConnection, type: ESPHomeConnection.Message, message: ESPHomeProtobuf) {
@@ -454,6 +640,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
                 return
             }
             turn.audioAccepted = true
+            log(.info, "\(turn.deviceID) session=\(turn.session) Home Assistant accepted API audio")
             let pending = turn.pendingCapture
             turn.pendingCapture.removeAll()
             for pcm in pending where active === turn { peer.sendAudio(pcm) }
@@ -462,7 +649,8 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         case .voiceEvent:
             switch message.number(1) {
             case 0: // Error.
-                log(.warning, "\(turn.deviceID) Home Assistant Assist reported an error")
+                let code = message.assistErrorCode ?? "unavailable"
+                log(.warning, "\(turn.deviceID) session=\(turn.session) Home Assistant Assist reported an error code=\(code)")
                 cancelActive(reason: "assist_error", abortPipeline: false)
             case 2: // Run ended. The TTS stream can still be playing or about to start.
                 finishCapture(turn, reason: "assist_end_of_speech")
@@ -558,7 +746,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             while pending.count - offset >= frameSize {
                 if started == nil {
                     started = .now
-                    log(.info, "\(turn.deviceID) forwarding Home Assistant TTS to the Echo Dot")
+                    log(.info, "\(turn.deviceID) session=\(turn.session) forwarding Home Assistant TTS to the Echo Dot")
                 }
                 if let started, index >= 25 {
                     try await Task.sleep(until: started.advanced(by: .seconds(Double(index - 24) * frameDuration)), clock: .continuous)
@@ -566,7 +754,8 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
                 var frame = Data([0x02])
                 frame.append(pending[offset..<(offset + frameSize)])
                 turn.playbackOpen = true
-                try await turn.socket.sendAudio(frame)
+                showReplyRing(for: turn)
+                try await turn.socket.sendBinary(frame)
                 index += 1
                 offset += frameSize
             }
@@ -578,7 +767,8 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             frame.append(pending)
             frame.append(Data(count: frameSize - pending.count))
             turn.playbackOpen = true
-            try await turn.socket.sendAudio(frame)
+            showReplyRing(for: turn)
+            try await turn.socket.sendBinary(frame)
             index += 1
         }
         guard index > 0 else {
@@ -587,16 +777,23 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             return
         }
         turn.playbackOpen = false
-        try await turn.socket.sendAudio(Data([0x03]))
-        log(.info, "\(turn.deviceID) reply audio sent (\(LogStore.seconds(Double(turn.replyBytes) / 96000)))")
+        try await turn.socket.sendBinary(Data([0x03]))
+        log(.info, "\(turn.deviceID) session=\(turn.session) reply audio sent (\(LogStore.seconds(Double(turn.replyBytes) / 96000)))")
         let drained = (started ?? .now).advanced(by: .seconds(Double(index) * frameDuration + 1))
         try await Task.sleep(until: max(drained, .now.advanced(by: .seconds(1))), clock: .continuous)
         if active === turn { turn.assistant.playbackFinished(success: true) }
     }
 
+    private func showReplyRing(for turn: Turn) {
+        guard active === turn, !turn.replyRingShown else { return }
+        turn.replyRingShown = true
+        dots[turn.deviceID]?.setRing(ringColors.replying, timeout: 120)
+    }
+
     private func complete(_ turn: Turn) {
         guard active === turn else { return }
         turn.deadline?.cancel()
+        dots[turn.deviceID]?.clearRing()
         active = nil
     }
 
@@ -604,9 +801,11 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         guard let turn = active else { return }
         // Clear state first: a failed write can synchronously close the ESPHome peer.
         active = nil
-        if turn.capturing {
-            dots[turn.deviceID]?.control.sendJSON(["type": "listen_close", "session": turn.session, "reason": reason])
+        if let dot = dots[turn.deviceID] {
+            if turn.capturing { dot.closeListen(session: turn.session, reason: reason) }
+            else { dot.clearRing() }
         }
+        log(.info, "\(turn.deviceID) session=\(turn.session) turn cancelled reason=\(reason)")
         turn.work?.cancel()
         if turn.playbackOpen { turn.socket.endPlayback() }
         turn.deadline?.cancel()
@@ -616,10 +815,15 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
 
     private func disconnected(_ socket: EchoMuseSocket) {
         sockets.removeValue(forKey: ObjectIdentifier(socket))
-        guard let id = socket.deviceID, let dot = dots[id] else { return }
+        guard let id = socket.deviceID else { return }
+        if let upload = modelUploads[id], upload.socket === socket || upload.control === socket {
+            upload.fail("The Echo Dot disconnected during the model upload.")
+        }
+        guard let dot = dots[id] else { return }
         if dot.control === socket || dot.audio === socket {
             if active?.deviceID == id { cancelActive(reason: "echo_disconnected") }
             dots.removeValue(forKey: id)
+            onWakeUploadAvailability?(id, false)
             dot.control.close()
             dot.audio?.close()
             log(.info, "\(id) disconnected")

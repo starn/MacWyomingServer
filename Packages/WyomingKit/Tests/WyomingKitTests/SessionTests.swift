@@ -75,7 +75,7 @@ final class SessionTests: XCTestCase {
         ])
         XCTAssertEqual(sent.types, ["transcript"])
         XCTAssertEqual(sent.all.first?.data["text"], "allume la lumière du salon")
-        XCTAssertEqual(sent.all.first?.data["language"], "fr-FR")
+        XCTAssertEqual(sent.all.first?.data["language"], "fr")
         XCTAssertEqual(stt.lastSession?.receivedBytes.count, 960)
         XCTAssertEqual(stt.formats, [format16k])
     }
@@ -256,6 +256,32 @@ final class SessionTests: XCTestCase {
         let handler = makeHandler(sent: sent)
         await run(handler, [WyomingEvent(type: "synthesize", data: ["text": "x", "voice": ["language": "en-US"]])])
         XCTAssertEqual(sent.all.first?.data["code"], "unsupported-language")
+    }
+
+    func testCanadianSpeechModelAcceptsFrenchPipelineAndSeparateSynthesisLocale() async {
+        let sent = SentEvents()
+        let logged = LoggedEvents()
+        let description = ServiceDescription(
+            appName: "Wyoming Server", appVersion: "1", language: "fr-CA", sttInstalled: true,
+            voices: [VoiceDescription(id: "server-default", displayName: "Server default", language: "fr-CA",
+                                      languageAliases: ["fr-FR", "en-US"])],
+            transcriptionLanguageAliases: ["fr", "fr-FR", "en-US"])
+        let handler = WyomingSessionHandler(
+            stt: MockSTT(), tts: MockTTS(), describer: StaticDescriptionProvider(description),
+            logger: { logged.append($0) }, send: { try sent.receive($0) })
+        await run(handler, [
+            WyomingEvent(type: "describe"),
+            WyomingEvent(type: "transcribe", data: ["language": "fr-FR"]),
+            .audioStart(format16k), .audioChunk(format16k, audio: pcm16(frames: 160)), .audioStop(),
+            WyomingEvent(type: "synthesize", data: ["text": "Hello", "voice": ["name": "server-default", "language": "en-US"]]),
+        ])
+
+        let info = sent.all.first?.data
+        XCTAssertEqual(info?["asr"]?.arrayValue?.first?["models"]?.arrayValue?.first?["languages"], ["fr-CA", "fr", "fr-FR"])
+        XCTAssertEqual(info?["tts"]?.arrayValue?.first?["voices"]?.arrayValue?.first?["languages"], ["fr-CA", "en-US", "fr-FR"])
+        XCTAssertTrue(logged.all.contains(.transcriptionStarted(language: "fr-CA", format: format16k)))
+        XCTAssertEqual(sent.all.first { $0.type == "transcript" }?.data["language"], "fr-FR")
+        XCTAssertEqual(sent.types.last, "audio-stop")
     }
 
     func testDescribeThenSTTThenTTSOnOneConnection() async {

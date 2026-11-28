@@ -2,8 +2,6 @@
 //  WyomingServerUITests.swift
 //  WyomingServerUITests
 //
-//  Created by Stephane ARNAULT on 26/11/2026.
-//
 
 import XCTest
 

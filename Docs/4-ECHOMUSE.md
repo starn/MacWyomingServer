@@ -65,5 +65,26 @@ If the Dot does not register, check its controller address and the settings
 for the transport you selected. If Home Assistant does not discover a satellite, add it by host and
 ESPHome port. Leave the EchoMuse TLS port for the Echo Dots.
 
+## Wake word models and LED colors
+
+In **EchoMuse Controller → Echo Dots**, use **Import Wake Word Model…** on
+the Dot you want to change. Select an OpenWakeWord ONNX classifier up to
+20 MB. The Dot must be connected, listening locally, and running firmware
+that reports its wake word configuration. The import uses the ONNX Runtime
+and shared feature models already on the Dot. WyomingServer verifies the
+transfer before selecting the model and reapplies the selection after a
+reconnect. If the Dot reports that local detection failed, WyomingServer
+reapplies the previous model.
+
+Open **All Echo Dots Parameters…** above the device list to set the listening,
+processing, and reply colors, wake detection, sensitivity, confirmation beep,
+speaker volume, microphone gain, and echo cancellation. **Apply to All Dots**
+saves the settings and sends them to the connected Dots. Saved settings are
+reapplied when a Dot reconnects.
+
+**Install Wake Word Model on All Dots…** sends one classifier to each Dot
+that is ready. The window lists any Dot that could not install it so you can
+retry when it is connected.
+
 [EchoMuse quickstart](https://github.com/wilbowes/EchoMuse/blob/main/docs/quickstart.md) ·
 [Home Assistant ESPHome integration](https://www.home-assistant.io/integrations/esphome/)

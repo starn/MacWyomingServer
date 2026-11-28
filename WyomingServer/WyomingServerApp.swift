@@ -24,32 +24,39 @@ struct WyomingServerApp: App {
         }
         .menuBarExtraStyle(.menu)
 
-        Window("Logs", id: WindowID.logs) {
+        Window("Logs", id: WindowPresentation.Scene.logs.rawValue) {
             LogsView()
                 .environment(model)
+                .background(WindowPresentation.WindowReader(scene: .logs))
         }
         .defaultSize(width: 720, height: 440)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
-        Window("Test", id: WindowID.test) {
+        Window("Test", id: WindowPresentation.Scene.test.rawValue) {
             TestView()
                 .environment(model)
+                .background(WindowPresentation.WindowReader(scene: .test))
         }
         .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+
+        Window("All Echo Dots Parameters", id: WindowPresentation.Scene.echoMuseParameters.rawValue) {
+            EchoMuseParametersView()
+                .environment(model)
+                .background(WindowPresentation.WindowReader(scene: .echoMuseParameters))
+        }
+        .defaultSize(width: 530, height: 650)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
         Settings {
             SettingsView()
                 .environment(model)
+                .background(WindowPresentation.WindowReader(scene: .settings))
         }
     }
-}
-
-enum WindowID {
-    static let logs = "logs"
-    static let test = "test"
 }
 
 /// Starts the model at launch and shuts the server down cleanly before quitting.

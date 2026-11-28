@@ -9,6 +9,47 @@ struct EchoMuseFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct EchoMuseRingColors: Codable, Equatable {
+    var listening = 0x00C880
+    var thinking = 0xFFA555
+    var replying = 0x59A9FF
+
+    static func rgb(_ color: Int) -> [Int] {
+        [color >> 16 & 255, color >> 8 & 255, color & 255]
+    }
+
+    static func animation(_ color: Int, listening: Bool = false, timeout: Int) -> [String: Any] {
+        ["pattern": "solid", "colors": [rgb(color)], "listening": listening, "ttlSec": timeout]
+    }
+}
+
+struct EchoMuseDotParameters: Codable, Equatable {
+    var wakeWordEnabled = true
+    var wakeSensitivity: Int?
+    var wakeSound: Bool?
+    var volume: Int?
+    var micGainDB: Int?
+    var echoCancellation: Bool?
+
+    var configuration: [String: Any] {
+        var message: [String: Any] = ["type": "config", "wakeWordEnabled": wakeWordEnabled]
+        if let wakeSensitivity {
+            message["owwThreshold"] = Double(100 - min(max(wakeSensitivity, 1), 99)) / 100
+        }
+        if let wakeSound { message["wakeSound"] = wakeSound }
+        if let micGainDB { message["micGainDb"] = min(max(micGainDB, 0), 42) }
+        if let echoCancellation { message["aecEnabled"] = echoCancellation }
+        return message
+    }
+
+    var volumeLevel: Int? {
+        guard let volume else { return nil }
+        if volume <= 0 { return 0 }
+        // EchoMuse maps 1–100% onto the buttons' 35 two-step increments.
+        return 57 + 2 * Int((Double(min(volume, 100) - 1) * 35 / 99).rounded())
+    }
+}
+
 enum EchoMuseTransport: String, Codable, CaseIterable, Identifiable {
     case tls, plain
 
@@ -34,6 +75,9 @@ struct EchoMuseConfiguration {
     }
     let satellites: [ESPHomeSatelliteConfiguration]
     var bannedIDs: Set<String> = []
+    var ringColors = EchoMuseRingColors()
+    var wakeModels: [String: EchoMuseWakeModel] = [:]
+    var dotParameters = EchoMuseDotParameters()
 
     static func devices(from text: String, transport: EchoMuseTransport = .tls) throws -> [String: String] {
         var devices: [String: String] = [:]

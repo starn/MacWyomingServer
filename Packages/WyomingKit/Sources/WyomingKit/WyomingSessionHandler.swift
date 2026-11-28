@@ -164,9 +164,18 @@ public actor WyomingSessionHandler {
             return
         }
         let description = await describer.currentDescription()
+        let requested: String?
+        if case .pending(let language) = sttState { requested = language }
+        else { requested = nil }
+        guard description.supportsLanguage(requested) else {
+            sttState = .rejected
+            try await sendEvent(.error("The transcription language changed before audio was received.", code: "unsupported-language"))
+            return
+        }
+        let transcriptLanguage = requested.flatMap { $0.isEmpty ? nil : $0 } ?? description.language
         do {
             let session = try await stt.beginTranscription(language: description.language, format: format)
-            sttState = .streaming(session: session, format: format, language: description.language, receivedBytes: 0, remainder: Data())
+            sttState = .streaming(session: session, format: format, language: transcriptLanguage, receivedBytes: 0, remainder: Data())
             logger?(.transcriptionStarted(language: description.language, format: format))
         } catch {
             sttState = .rejected
@@ -266,7 +275,7 @@ public actor WyomingSessionHandler {
         let language = event.data["voice"]?["language"]?.stringValue
         if let language {
             let description = await describer.currentDescription()
-            if !description.supportsLanguage(language) {
+            if !description.supportsSynthesisLanguage(language) {
                 try await sendEvent(.error("Language \"\(language)\" is not supported", code: "unsupported-language"))
                 return
             }

@@ -7,14 +7,14 @@ struct LogsView: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
+        let entries = model.logs.entries
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Label(model.settings.logVerbosity.title, systemImage: verbosityIcon)
                     .foregroundStyle(.secondary)
                     .help("Change the verbosity in Settings > Logging")
                 Button("Change…") {
-                    NSApp.activate()
-                    openSettings()
+                    WindowPresentation.open(.settings) { openSettings() }
                 }
                 .buttonStyle(.link)
                 Spacer()
@@ -24,46 +24,46 @@ struct LogsView: View {
                 } label: {
                     Label("Copy", systemImage: "doc.on.doc")
                 }
-                .disabled(model.logs.entries.isEmpty)
+                .disabled(entries.isEmpty)
                 Button(role: .destructive) {
                     model.logs.clear()
                 } label: {
                     Label("Clear", systemImage: "trash")
                 }
-                .disabled(model.logs.entries.isEmpty)
+                .disabled(entries.isEmpty)
             }
             .padding(10)
 
             Divider()
 
             ScrollViewReader { proxy in
-                List(model.logs.entries) { entry in
+                List(entries) { entry in
                     LogRow(entry: entry)
                         .id(entry.id)
                 }
                 .listStyle(.inset)
                 .overlay {
-                    if model.logs.entries.isEmpty {
+                    if entries.isEmpty {
                         ContentUnavailableView(
                             "No events yet",
                             systemImage: "list.bullet.rectangle",
                             description: Text("Events appear here when Home Assistant connects or when you run a test."))
                     }
                 }
-                .onChange(of: model.logs.entries.last?.id) { _, last in
+                .onChange(of: entries.last?.id) { _, last in
                     if let last {
                         proxy.scrollTo(last, anchor: .bottom)
                     }
                 }
                 .onAppear {
-                    if let last = model.logs.entries.last?.id {
+                    if let last = entries.last?.id {
                         proxy.scrollTo(last, anchor: .bottom)
                     }
                 }
             }
 
             Divider()
-            Text("Logs are kept in memory only and erased when the app quits.")
+            Text("Most recent \(LogStore.capacity) events are kept in memory and cleared on quit.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,6 +94,7 @@ private struct LogRow: View {
                 .foregroundStyle(color)
                 .frame(width: 14)
             Text(entry.message)
+                .lineLimit(4)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

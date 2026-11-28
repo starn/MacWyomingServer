@@ -49,7 +49,7 @@ Xcode 26 crée des dossiers synchronisés : tout fichier ajouté dans `VoixLocal
 ## 3. Signature (*Signing & Capabilities*)
 
 - **Automatically manage signing** : activé.
-- Team : votre équipe. Bundle ID : celui de l'étape 2.
+- Équipe : créez `Config/Signing.local.xcconfig` avec `DEVELOPMENT_TEAM = VOTRE_TEAM_ID`. Git ignore ce fichier. Le Bundle ID est celui de l'étape 2.
 - Pour la soumission, Xcode signe l'archive avec le certificat *Apple Distribution* au moment de **Distribute App > App Store Connect**.
 - **Hardened Runtime** : activé. Ce n'est pas exigé pour le Mac App Store, mais c'est sans effet négatif et cela rend l'app notarisable.
 
@@ -145,7 +145,7 @@ Avec les dossiers synchronisés, il suffit de déposer les fichiers dans `VoixLo
 ## 9. Premier lancement
 
 1. Ouvrez `WyomingServer.xcodeproj`.
-2. Choisissez votre **Team** dans *Signing & Capabilities* et remplacez le Bundle ID `com.example.voixlocale`.
+2. Renseignez votre équipe dans `Config/Signing.local.xcconfig` comme indiqué à la section 3.
 3. Schéma **VoixLocale**, destination **My Mac**, puis **⌘R**.
 4. Une icône en forme d'onde apparaît dans la barre des menus, sans icône dans le Dock.
 5. Cliquez sur l'icône, puis sur **Settings…** :

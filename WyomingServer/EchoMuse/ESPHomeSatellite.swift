@@ -9,6 +9,7 @@ final class ESPHomeSatellite {
     private let discovery: ESPHomeDiscovery
     private var peers: [ObjectIdentifier: ESPHomeConnection] = [:]
     private(set) var assistant: ESPHomeConnection?
+    var hasAPIConnection: Bool { peers.values.contains { $0.isAPIConnected } }
     private var stopping = false
     private let log: (LogEntry.Level, String) -> Void
     var onVoiceMessage: ((ESPHomeConnection, ESPHomeConnection.Message, ESPHomeProtobuf) -> Void)?
@@ -62,13 +63,18 @@ final class ESPHomeSatellite {
     }
 
     private func accept(_ connection: NWConnection) {
-        guard peers.count < 8, case .hostPort(let host, _) = connection.endpoint,
-              let ip = NetworkAddressPolicy.parse(String(describing: host)),
-              NetworkAddressPolicy().allows(addressBytes: ip) else {
+        guard peers.count < 8 else {
             connection.cancel()
             return
         }
-        let peer = ESPHomeConnection(connection: connection, configuration: configuration)
+        guard case .hostPort(let host, _) = connection.endpoint,
+              let ip = NetworkAddressPolicy.parse(String(describing: host)),
+              NetworkAddressPolicy().allows(addressBytes: ip) else {
+            log(.warning, "ESPHome TCP connection refused by local network policy")
+            connection.cancel()
+            return
+        }
+        let peer = ESPHomeConnection(connection: connection, configuration: configuration, log: log)
         peers[ObjectIdentifier(peer)] = peer
         peer.onSubscribe = { [weak self] peer, enabled in
             guard let self else { return }
@@ -78,7 +84,10 @@ final class ESPHomeSatellite {
                     self.assistant = peer
                     self.log(.info, "Home Assistant subscribed to voice")
                 }
-            } else if self.assistant === peer { self.removeAssistant(peer) }
+            } else if self.assistant === peer {
+                self.log(.info, "ESPHome voice subscription removed by client")
+                self.removeAssistant(peer)
+            }
         }
         peer.onVoiceMessage = { [weak self] peer, type, message in
             guard let self, self.assistant === peer else { return }
@@ -111,6 +120,7 @@ final class ESPHomeConnection {
         case listEntitiesRequest = 11, listEntitiesDone = 19
         case subscribeVoice = 89, voiceRequest = 90, voiceResponse = 91, voiceEvent = 92
         case voiceAudio = 106, voiceAnnounceFinished = 120
+        case voiceConfigurationRequest = 121, voiceConfigurationResponse = 122
     }
 
     private enum Stage { case clientHello, handshake, hello, connected }
@@ -128,14 +138,18 @@ final class ESPHomeConnection {
     private var receivedAt = ContinuousClock.now
     private var open = true
     private var closing = false
+    private let log: (LogEntry.Level, String) -> Void
+    var isAPIConnected: Bool { open && !closing && stage == .connected }
 
     var onSubscribe: ((ESPHomeConnection, Bool) -> Void)?
     var onVoiceMessage: ((ESPHomeConnection, Message, ESPHomeProtobuf) -> Void)?
     var onClose: ((ESPHomeConnection) -> Void)?
 
-    init(connection: NWConnection, configuration: ESPHomeSatelliteConfiguration) {
+    init(connection: NWConnection, configuration: ESPHomeSatelliteConfiguration,
+         log: @escaping (LogEntry.Level, String) -> Void) {
         self.connection = connection
         self.configuration = configuration
+        self.log = log
     }
 
     func start() {
@@ -155,7 +169,12 @@ final class ESPHomeConnection {
                 try? await Task.sleep(for: .seconds(12))
                 guard let self, !Task.isCancelled else { return }
                 let elapsed = self.receivedAt.duration(to: .now)
-                if self.stage != .connected || elapsed >= .seconds(90) { self.close(); return }
+                if self.stage != .connected {
+                    self.log(.warning, "ESPHome API handshake timed out")
+                    self.close()
+                    return
+                }
+                if elapsed >= .seconds(90) { self.close(); return }
                 if elapsed >= .seconds(60) { self.send(.pingRequest) }
             }
         }
@@ -198,7 +217,10 @@ final class ESPHomeConnection {
                     if self.closing { return }
                     if complete || error != nil { self.close() }
                     if self.open { self.receive() }
-                } catch { self.close() }
+                } catch {
+                    self.log(.warning, "ESPHome API closed after a protocol error (stage=\(self.stage))")
+                    self.close()
+                }
             }
         }
     }
@@ -289,6 +311,7 @@ final class ESPHomeConnection {
                 stage = .hello
                 write(Data([0]) + result.reply)
             } catch {
+                log(.warning, "ESPHome API Noise handshake rejected")
                 closing = true
                 write(Data([1]) + Data("Handshake MAC failure".utf8), closeAfter: true)
             }
@@ -323,6 +346,9 @@ final class ESPHomeConnection {
             hello.string(4, configuration.nodeName)
             stage = .connected
             send(.helloResponse, hello)
+            if isAPIConnected {
+                log(.info, "ESPHome API connected (\(plaintext ? "plaintext" : "Noise"))")
+            }
             return
         }
         switch type {
@@ -344,9 +370,23 @@ final class ESPHomeConnection {
             info.number(17, 7) // VOICE_ASSISTANT | SPEAKER | API_AUDIO
             if !plaintext { info.number(19, 1) } // Preserve existing encrypted entries.
             send(.deviceInfoResponse, info)
-        case .listEntitiesRequest: send(.listEntitiesDone)
+            log(.info, "ESPHome device info sent (voice and API audio advertised)")
+        case .listEntitiesRequest:
+            send(.listEntitiesDone)
+            log(.info, "ESPHome entity list sent")
         case .subscribeVoice:
-            onSubscribe?(self, payload.number(1) != 0 && payload.number(2) & 1 != 0)
+            let subscribe = payload.number(1) != 0
+            let flags = payload.number(2)
+            // ESPHome defines API_AUDIO at bit 0. aioesphomeapi sends
+            // VoiceAssistantFeature.API_AUDIO's bit 2 in the subscription.
+            let apiAudio = flags & 0b101 != 0
+            if subscribe && !apiAudio {
+                log(.warning, "ESPHome voice subscription declined (API audio flag missing, flags=\(flags))")
+            }
+            onSubscribe?(self, subscribe && apiAudio)
+        case .voiceConfigurationRequest:
+            // Wake words are managed by the Dot. No models can be configured via ESPHome.
+            send(.voiceConfigurationResponse)
         case .voiceResponse, .voiceEvent, .voiceAudio: onVoiceMessage?(self, type, payload)
         default: break
         }

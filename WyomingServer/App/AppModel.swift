@@ -57,6 +57,8 @@ final class AppModel {
     private var echoMuseDevicePorts: [String: Int] = [:]
     private var echoMuseDotAddresses: [String: String] = [:]
     private var echoMuseSetupIDs = Set<String>()
+    private(set) var echoMuseWakeUploadReady = Set<String>()
+    private(set) var isUploadingEchoMuseWakeModel = false
 
     var echoMuseDevices: [EchoMuseDevice] {
         echoMuseDeviceIDs.map {
@@ -154,7 +156,7 @@ final class AppModel {
     func selectLanguage(_ id: String) async {
         guard id != settings.languageID else { return }
         settings.languageID = id
-        settings.voiceID = ""
+        modelStatus = .unknown
         logInfo("Language set to \(id)")
         refreshVoices()
         await refreshModelStatus()
@@ -169,9 +171,10 @@ final class AppModel {
     }
 
     private func refreshVoices() {
-        voices = VoiceCatalog.voices(for: settings.languageID)
+        voices = VoiceCatalog.voices(preferredLanguage: settings.languageID)
         if settings.voiceID.isEmpty, let first = voices.first {
-            settings.voiceID = first.id
+            let matching = voices.first { ServiceDescription.primaryLanguageMatches($0.language, settings.languageID) }
+            settings.voiceID = (matching ?? first).id
         }
         let missing = !settings.voiceID.isEmpty && !voices.contains(where: { $0.id == settings.voiceID })
         if missing && !selectedVoiceMissing {
@@ -200,6 +203,7 @@ final class AppModel {
             return
         }
         let installed = await SpeechTranscriber.installedLocales
+        guard settings.languageID == language else { return }
         modelStatus = installed.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) ? .installed : .notInstalled
         publishServiceState()
     }
@@ -351,6 +355,36 @@ final class AppModel {
         echoMuseDevicePorts = credentials.satellitePorts ?? [:]
     }
 
+    func setEchoMuseDotParameters(_ parameters: EchoMuseDotParameters, colors: EchoMuseRingColors) {
+        settings.echoMuseDotParameters = parameters
+        settings.echoMuseRingColors = colors
+        echoMuse?.updateDotParameters(parameters, colors: colors)
+    }
+
+    func uploadEchoMuseWakeModel(from url: URL, to ids: [String]) async throws -> [String: String] {
+        guard let controller = echoMuse, ids.contains(where: echoMuseWakeUploadReady.contains),
+              !isUploadingEchoMuseWakeModel else {
+            throw EchoMuseFailure("Model upload requires an available Echo Dot and no other upload in progress.")
+        }
+        isUploadingEchoMuseWakeModel = true
+        defer { isUploadingEchoMuseWakeModel = false }
+        let data = try await Task.detached(priority: .userInitiated) { try EchoMuseWakeModel.read(url) }.value
+        var failures: [String: String] = [:]
+        for id in ids {
+            guard echoMuse === controller, echoMuseWakeUploadReady.contains(id) else {
+                failures[id] = "The Dot was unavailable for model upload."
+                continue
+            }
+            do {
+                let model = try await controller.uploadWakeModel(data, fileName: url.lastPathComponent, to: id)
+                settings.echoMuseWakeModels[id] = model
+            } catch {
+                failures[id] = error.localizedDescription
+            }
+        }
+        return failures
+    }
+
     func removeEchoMuseDevice(_ id: String) throws {
         var credentials = try EchoMuseCredentials.load()
         for mode in EchoMuseTransport.allCases {
@@ -375,15 +409,18 @@ final class AppModel {
             let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 510, height: 340),
                                 styleMask: [.titled, .utilityWindow], backing: .buffered, defer: false)
             panel.title = "Home Assistant Setup"
-            panel.isFloatingPanel = true
+            panel.isFloatingPanel = false
+            panel.level = .normal
             panel.hidesOnDeactivate = false
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.contentViewController = NSHostingController(rootView: EchoMuseSetupView().environment(self))
             panel.center()
             echoMuseSetupPanel = panel
-            NSApp.activate()
-            panel.makeKeyAndOrderFront(nil)
-            panel.orderFrontRegardless()
+        }
+        guard let panel = echoMuseSetupPanel else { return }
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let panel, self?.echoMuseSetupPanel === panel else { return }
+            WindowPresentation.bringForward(panel)
         }
     }
 
@@ -448,7 +485,10 @@ final class AppModel {
                 port: port,
                 link: link,
                 satellites: try credentials.satellites(devices: devices, excluding: reserved),
-                bannedIDs: credentials.bannedIDs)
+                bannedIDs: credentials.bannedIDs,
+                ringColors: settings.echoMuseRingColors,
+                wakeModels: settings.echoMuseWakeModels,
+                dotParameters: settings.echoMuseDotParameters)
             let controller = try EchoMuseController(configuration: configuration, log: { [weak self] level, message in
                 self?.logEchoMuse(level, message)
             }, state: { [weak self] result in
@@ -467,6 +507,10 @@ final class AppModel {
                 guard let self else { return }
                 self.echoMuseDotAddresses[dot.id] = dot.address
                 if newlyApproved { self.showEchoMuseSetup(for: dot.id) }
+            }
+            controller.onWakeUploadAvailability = { [weak self] id, ready in
+                if ready { self?.echoMuseWakeUploadReady.insert(id) }
+                else { self?.echoMuseWakeUploadReady.remove(id) }
             }
             try refreshEchoMuseDevices(credentials)
             echoMuse = controller
@@ -536,6 +580,7 @@ final class AppModel {
         let wasActive = echoMuse != nil
         echoMuse?.stop()
         echoMuse = nil
+        echoMuseWakeUploadReady.removeAll()
         echoMuseState = .stopped
         if wasActive { logEchoMuse(.info, "Controller stopped") }
     }
@@ -720,8 +765,12 @@ final class AppModel {
         }
     }
 
-    /// Speaks a sample sentence in the configured language with the selected voice.
+    var voicePreviewLanguage: String {
+        voices.first { $0.id == settings.voiceID }?.language ?? settings.languageID
+    }
+
+    /// Speaks a sample sentence in the selected voice's locale.
     func demoSelectedVoice() async {
-        await previewVoice(text: VoiceCatalog.demoPhrase(for: settings.languageID))
+        await previewVoice(text: VoiceCatalog.demoPhrase(for: voicePreviewLanguage))
     }
 }

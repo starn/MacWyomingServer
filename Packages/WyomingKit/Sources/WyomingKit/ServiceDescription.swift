@@ -7,35 +7,41 @@ public struct VoiceDescription: Sendable, Equatable {
     public var id: String
     /// Nom lisible affiché dans Home Assistant.
     public var displayName: String
-    /// Langue BCP 47 (ex. `fr-FR`).
+    /// Langue principale de la voix dans la description Wyoming.
     public var language: String
+    public var languageAliases: [String]
 
-    public init(id: String, displayName: String, language: String) {
+    public init(id: String, displayName: String, language: String, languageAliases: [String] = []) {
         self.id = id
         self.displayName = displayName
         self.language = language
+        self.languageAliases = languageAliases
     }
+
+    var languageTags: [String] { ServiceDescription.languageTags(language, adding: languageAliases) }
 }
 
-/// Ce que le serveur annonce dans l'événement `info`. Il ne déclare qu'une langue,
-/// commune au STT et au TTS, et uniquement les capacités réellement implémentées
-/// (pas de streaming de transcription ni de synthèse en v1).
+/// Ce que le serveur annonce dans l'événement `info`.
 public struct ServiceDescription: Sendable, Equatable {
     public var appName: String
     public var appVersion: String
-    /// Langue commune STT/TTS au format BCP 47.
+    /// Langue du modèle de transcription.
     public var language: String
+    /// Codes régionaux que les clients peuvent envoyer au même modèle.
+    public var transcriptionLanguageAliases: [String]
     /// Le modèle SpeechTranscriber de cette langue est installé sur le Mac.
     public var sttInstalled: Bool
-    /// Voix disponibles pour la langue ; la voix choisie dans les réglages en premier.
+    /// Voix publiées pour la synthèse, avec leurs propres codes de langue.
     public var voices: [VoiceDescription]
 
-    public init(appName: String, appVersion: String, language: String, sttInstalled: Bool, voices: [VoiceDescription]) {
+    public init(appName: String, appVersion: String, language: String, sttInstalled: Bool, voices: [VoiceDescription],
+                transcriptionLanguageAliases: [String] = []) {
         self.appName = appName
         self.appVersion = appVersion
         self.language = language
         self.sttInstalled = sttInstalled
         self.voices = voices
+        self.transcriptionLanguageAliases = transcriptionLanguageAliases
     }
 
     static let attribution: JSONValue = [
@@ -51,7 +57,8 @@ public struct ServiceDescription: Sendable, Equatable {
             "installed": .bool(sttInstalled),
             "description": .string("SpeechAnalyzer / SpeechTranscriber (\(language)), on device"),
             "version": .string(appVersion),
-            "languages": [.string(language)],
+            "languages": .array(Self.languageTags(language, adding: transcriptionLanguageAliases
+                .filter { Self.primaryLanguage($0) == Self.primaryLanguage(language) }).map(JSONValue.string)),
         ]
         let asr: JSONValue = [
             "name": .string("\(appName) STT"),
@@ -72,7 +79,7 @@ public struct ServiceDescription: Sendable, Equatable {
                 "installed": true,
                 "description": .string(voice.displayName),
                 "version": nil,
-                "languages": [.string(voice.language)],
+                "languages": .array(voice.languageTags.map(JSONValue.string)),
                 "speakers": nil,
             ]
         }
@@ -104,6 +111,17 @@ public struct ServiceDescription: Sendable, Equatable {
     public func supportsLanguage(_ requested: String?) -> Bool {
         guard let requested, !requested.isEmpty else { return true }
         return Self.primaryLanguage(requested) == Self.primaryLanguage(language)
+    }
+
+    func supportsSynthesisLanguage(_ requested: String) -> Bool {
+        if supportsLanguage(requested) { return true }
+        return voices.contains { voice in
+            voice.languageTags.contains { Self.primaryLanguage($0) == Self.primaryLanguage(requested) }
+        }
+    }
+
+    static func languageTags(_ language: String, adding aliases: [String]) -> [String] {
+        [language] + Set(aliases.filter { !$0.isEmpty && $0 != language }).sorted()
     }
 
     static func primaryLanguage(_ tag: String) -> String {

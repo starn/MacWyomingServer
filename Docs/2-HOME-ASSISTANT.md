@@ -10,7 +10,7 @@ Echo Dot (EchoMuse) ──audio──▶ Home Assistant (Assist) ──Wyoming T
 
 ## 1. Préparer le Mac
 
-1. Dans l'app, ouvrez **Settings…**, choisissez la langue, cliquez sur **Install Model** et choisissez une voix.
+1. Dans l'app, ouvrez **Settings…**, choisissez la langue de reconnaissance, cliquez sur **Install Model** et choisissez la voix des réponses.
 2. Cliquez sur **Start** et notez l'**hôte** et le **port** affichés (par exemple `192.168.1.20`, port `10310`).
 3. Pour une adresse stable, ajoutez un **bail DHCP statique** pour le Mac dans votre box ou routeur.
 4. Empêchez la veille si le Mac sert en permanence : *Réglages Système > Batterie / Économiseur d'énergie*, option qui empêche la suspension automatique.
@@ -32,8 +32,8 @@ Si seule l'entité TTS apparaît, le modèle de transcription n'était pas insta
 
 1. Ouvrez **Paramètres > Assistants vocaux**, puis ouvrez l'assistant utilisé par le Dot, ou créez-en un.
 2. **Langue** : la même que dans l'app (*Français*).
-3. **Speech-to-text** : **Wyoming Server STT**, langue *fr-FR*.
-4. **Text-to-speech** : **Wyoming Server TTS**, langue *fr-FR*, puis la **voix**. La voix choisie dans l'app apparaît en premier ; sans voix choisie ici, l'app utilise la voix de ses Settings.
+3. **Speech-to-text** : **Wyoming Server STT**. Choisissez une langue correspondant à la langue de reconnaissance de l'app. Par exemple, Home Assistant peut demander *fr-FR* avec le modèle *fr-CA* installé sur le Mac.
+4. **Text-to-speech** : **Wyoming Server TTS**, puis **Server default (set in the Wyoming Server app)**. Choisissez la voix macOS, par exemple **Amélie**, dans Wyoming Server. La voix règle l'accent et la prononciation de la réponse.
 5. **Agent de conversation** : *Home Assistant*, ou celui que vous utilisez. Enregistrez.
 6. Ouvrez **Paramètres > Appareils et services > ESPHome**, puis l'appareil EchoMuse. Dans l'entité de sélection **Assistant**, choisissez cet assistant (ou laissez « préféré » s'il est l'assistant préféré).
 

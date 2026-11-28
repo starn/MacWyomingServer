@@ -6,7 +6,7 @@ import Network
 /// so the path and authentication header stay attached to the same peer.
 @MainActor
 final class EchoMuseSocket {
-    enum Path: String { case control = "/control", data = "/data" }
+    enum Path { case control, data, modelTransfer }
     enum Opcode: UInt8 { case continuation = 0, text = 1, binary = 2, close = 8, ping = 9, pong = 10 }
 
     let connection: NWConnection
@@ -19,6 +19,9 @@ final class EchoMuseSocket {
     var onMessage: ((EchoMuseSocket, Opcode, Data) -> Void)?
     var onClose: ((EchoMuseSocket) -> Void)?
     var onAuthenticationRejected: (() -> Void)?
+    var authorizeModelTransfer: ((String) -> Bool)?
+    var onModelTransferReady: ((EchoMuseSocket) -> Void)?
+    var onPong: ((Data) -> Void)?
     private let identifyPeer: (String?) -> String?
     private var input = Data()
     private var fragment: (Opcode, Data)?
@@ -83,7 +86,7 @@ final class EchoMuseSocket {
         if !closed { send(.binary, Data([0x03])) }
     }
 
-    func sendAudio(_ data: Data) async throws {
+    func sendBinary(_ data: Data) async throws {
         guard !closed else { throw CancellationError() }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: Self.frame(.binary, data), completion: .contentProcessed { error in
@@ -91,6 +94,10 @@ final class EchoMuseSocket {
                 else { continuation.resume() }
             })
         }
+    }
+
+    func ping(_ payload: Data) {
+        if !closed { send(.ping, payload) }
     }
 
     private func send(_ opcode: Opcode, _ data: Data, closeAfter: Bool = false) {
@@ -149,8 +156,18 @@ final class EchoMuseSocket {
     private func upgrade(_ request: String) throws {
         let lines = request.components(separatedBy: "\r\n")
         let parts = lines[0].split(separator: " ")
-        guard parts.count == 3, parts[0] == "GET", parts[2] == "HTTP/1.1",
-              let path = Path(rawValue: String(parts[1])) else { throw EchoMuseFailure("Unknown WebSocket path.") }
+        guard parts.count == 3, parts[0] == "GET", parts[2] == "HTTP/1.1" else {
+            throw EchoMuseFailure("Invalid WebSocket request.")
+        }
+        let requestPath = parts[1]
+        let path: Path
+        switch requestPath {
+        case "/control": path = .control
+        case "/data": path = .data
+        default:
+            guard requestPath.hasPrefix("/shell/") else { throw EchoMuseFailure("Unknown WebSocket path.") }
+            path = .modelTransfer
+        }
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { throw EchoMuseFailure("Invalid HTTP header.") }
@@ -165,6 +182,11 @@ final class EchoMuseSocket {
             throw EchoMuseFailure("Invalid WebSocket upgrade.")
         }
         let id = identifyPeer(headers["x-em-token"])
+        if path == .modelTransfer {
+            guard let id, requestPath == "/shell/\(id)", authorizeModelTransfer?(id) == true else {
+                throw EchoMuseFailure("No model transfer is pending for this Echo Dot.")
+            }
+        }
         // Unknown devices may send a registration on the control socket only.
         guard id != nil || path == .control else {
             onAuthenticationRejected?()
@@ -180,6 +202,7 @@ final class EchoMuseSocket {
         if id == nil, path == .control { registrationToken = headers["x-em-token"] }
         deviceID = id
         receivedAt = .now
+        if path == .modelTransfer { onModelTransferReady?(self) }
     }
 
     static func tokensMatch(_ expected: String, _ actual: String) -> Bool {
@@ -215,7 +238,7 @@ final class EchoMuseSocket {
         receivedAt = .now
         switch opcode {
         case .ping: send(.pong, payload)
-        case .pong: break
+        case .pong: onPong?(payload)
         case .close:
             connection.send(content: Self.frame(.close, payload), completion: .contentProcessed { [weak self] _ in
                 Task { @MainActor in self?.close() }

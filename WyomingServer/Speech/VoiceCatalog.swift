@@ -3,7 +3,7 @@ import AVFoundation
 import Foundation
 import Speech
 
-/// Language offered in Settings: shared by STT (SpeechTranscriber) and TTS (system voices).
+/// Language offered for speech recognition in Settings.
 struct LanguageOption: Identifiable, Hashable {
     /// Identifiant BCP 47, ex. `fr-FR`.
     let id: String
@@ -13,6 +13,21 @@ struct LanguageOption: Identifiable, Hashable {
     /// The speech model is already installed.
     let sttInstalled: Bool
     let voiceCount: Int
+
+    static func languageCode(for id: String) -> String {
+        Locale.Components(identifier: id).languageComponents.languageCode?.identifier ?? id
+    }
+
+    var languageCode: String { Self.languageCode(for: id) }
+
+    var variantName: String {
+        let components = Locale.Components(identifier: id).languageComponents
+        let locale = Locale.current
+        let region = components.region.map { locale.localizedString(forRegionCode: $0.identifier) ?? $0.identifier }
+        let script = components.script.map { locale.localizedString(forScriptCode: $0.identifier) ?? $0.identifier }
+        let parts = [region, script].compactMap { $0 }
+        return parts.isEmpty ? String(localized: "Default") : parts.joined(separator: " · ")
+    }
 }
 
 struct VoiceOption: Identifiable, Hashable {
@@ -23,6 +38,16 @@ struct VoiceOption: Identifiable, Hashable {
     let quality: String
 
     var label: String { "\(name) — \(quality)" }
+
+    var languageCode: String { LanguageOption.languageCode(for: language) }
+
+    var pickerLabel: String {
+        let components = Locale.Components(identifier: language).languageComponents
+        let variant = [components.region?.identifier, components.script?.identifier]
+            .compactMap { $0 }.joined(separator: " · ")
+        let voiceName = quality == "Standard" ? name : label
+        return variant.isEmpty ? voiceName : "\(variant) - \(voiceName)"
+    }
 }
 
 enum VoiceCatalog {
@@ -34,14 +59,18 @@ enum VoiceCatalog {
         }
     }
 
-    static func voices(for language: String) -> [VoiceOption] {
+    static func voices(preferredLanguage: String) -> [VoiceOption] {
         usableVoices()
-            .filter { $0.language == language }
             .map { voice in
                 VoiceOption(id: voice.identifier, name: displayName(voice.name), language: voice.language, quality: qualityLabel(voice.quality))
             }
             .sorted { lhs, rhs in
-                lhs.quality == rhs.quality ? lhs.name < rhs.name : qualityRank(lhs.quality) > qualityRank(rhs.quality)
+                let lhsPreferred = lhs.language == preferredLanguage
+                let rhsPreferred = rhs.language == preferredLanguage
+                if lhsPreferred != rhsPreferred { return lhsPreferred }
+                if lhs.language != rhs.language { return lhs.language < rhs.language }
+                if lhs.quality != rhs.quality { return qualityRank(lhs.quality) > qualityRank(rhs.quality) }
+                return lhs.name == rhs.name ? lhs.id < rhs.id : lhs.name < rhs.name
             }
     }
 
@@ -75,7 +104,7 @@ enum VoiceCatalog {
         return AVSpeechSynthesisVoice(identifier: identifier)
     }
 
-    /// Offered languages: SpeechTranscriber languages that also have an installed voice.
+    /// Offered languages: SpeechTranscriber languages.
     /// When SpeechTranscriber is unavailable on this Mac, voice languages are listed
     /// (STT is then announced as not installed).
     static func availableLanguages() async -> [LanguageOption] {
@@ -95,7 +124,7 @@ enum VoiceCatalog {
         if supportedIDs.isEmpty {
             ids = Array(voiceCounts.keys)
         } else {
-            ids = supportedIDs.filter { voiceCounts[$0] != nil }.map { $0 }
+            ids = Array(supportedIDs)
         }
         return ids.map { id in
             LanguageOption(

@@ -49,13 +49,12 @@ struct MenuBarContentView: View {
 
         Divider()
 
-        Button("Logs") { show(WindowID.logs) }
+        Button("Logs") { show(.logs) }
             .keyboardShortcut("l")
-        Button("Test") { show(WindowID.test) }
+        Button("Test") { show(.test) }
             .keyboardShortcut("t")
         Button("Settings…") {
-            NSApp.activate()
-            openSettings()
+            WindowPresentation.open(.settings) { openSettings() }
         }
         .keyboardShortcut(",")
 
@@ -65,9 +64,8 @@ struct MenuBarContentView: View {
             .keyboardShortcut("q")
     }
 
-    private func show(_ id: String) {
-        NSApp.activate()
-        openWindow(id: id)
+    private func show(_ scene: WindowPresentation.Scene) {
+        WindowPresentation.open(scene) { openWindow(id: scene.rawValue) }
     }
 
     private var statusTitle: String {
@@ -96,7 +94,7 @@ struct MenuBarContentView: View {
         default: break
         }
         if model.selectedVoiceMissing { return "Selected voice missing: default voice used" }
-        if model.voices.isEmpty && !model.settings.languageID.isEmpty { return "No voice installed for this language" }
+        if model.voices.isEmpty && !model.settings.languageID.isEmpty { return "No usable macOS voice installed" }
         return nil
     }
 }

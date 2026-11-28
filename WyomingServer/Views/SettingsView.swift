@@ -53,38 +53,18 @@ struct SettingsView: View {
 
     private var languageSection: some View {
         Section {
-            Picker("Language (STT and TTS)", selection: Binding(
-                get: { model.settings.languageID },
-                set: { id in Task { await model.selectLanguage(id) } }
-            )) {
-                if model.languages.isEmpty || !model.languages.contains(where: { $0.id == model.settings.languageID }) {
-                    Text(model.settings.languageID.isEmpty ? "—" : model.settings.languageID).tag(model.settings.languageID)
-                }
-                ForEach(model.languages) { option in
-                    Text(languageLabel(option)).tag(option.id)
-                }
-            }
+            recognitionPickers
 
             LabeledContent("Speech model") {
                 modelStatusView
             }
 
             if model.voices.isEmpty {
-                Text("No voice is installed for this language.")
+                Text("No usable macOS voice is installed.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                Picker("Voice", selection: Binding(
-                    get: { model.settings.voiceID },
-                    set: { model.selectVoice($0) }
-                )) {
-                    if model.selectedVoiceMissing {
-                        Text("Unavailable voice (\(model.settings.voiceID))").tag(model.settings.voiceID)
-                    }
-                    ForEach(model.voices) { voice in
-                        Text(voice.label).tag(voice.id)
-                    }
-                }
+                replyVoicePickers
                 if model.selectedVoiceMissing {
                     Label("The saved voice is no longer installed. The system default voice for this language is used until you choose another one.", systemImage: "exclamationmark.triangle")
                         .font(.callout)
@@ -99,7 +79,7 @@ struct SettingsView: View {
                     Label(model.isPreviewing ? "Playing…" : "Play Sample", systemImage: "play.fill")
                 }
                 .disabled(model.isPreviewing || model.voices.isEmpty)
-                .help("Says: \"\(VoiceCatalog.demoPhrase(for: model.settings.languageID))\"")
+                .help("Says: \"\(VoiceCatalog.demoPhrase(for: model.voicePreviewLanguage))\"")
                 Spacer()
                 Button {
                     VoiceCatalog.openVoiceSettings()
@@ -115,8 +95,116 @@ struct SettingsView: View {
         } header: {
             Text("Language and Voice")
         } footer: {
-            Text("A single language is announced to Home Assistant for both speech-to-text and text-to-speech. After changing it, reload the Wyoming integration in Home Assistant.")
+            Text("Home Assistant can keep its regional code when it uses the same base language for recognition. Choose Server default in Home Assistant to use the reply voice selected here.")
         }
+    }
+
+    private var recognitionPickers: some View {
+        let selectedID = model.settings.languageID
+        let selectedLanguage = LanguageOption.languageCode(for: selectedID)
+        let groups = Dictionary(grouping: model.languages, by: \.languageCode)
+        let languages = sortedLanguageCodes(groups.keys)
+        let variants = (groups[selectedLanguage] ?? []).sorted {
+            $0.variantName.localizedStandardCompare($1.variantName) == .orderedAscending
+        }
+
+        return pairedPickers("Speech recognition") {
+            Picker("Speech recognition language", selection: Binding(
+                get: { LanguageOption.languageCode(for: model.settings.languageID) },
+                set: { language in
+                    guard let options = groups[language] else { return }
+                    let installed = options.filter(\.sttInstalled)
+                    guard let id = VoiceCatalog.preferredDefault(in: installed.isEmpty ? options : installed) else { return }
+                    Task { await model.selectLanguage(id) }
+                }
+            )) {
+                if groups[selectedLanguage] == nil {
+                    Text(languageName(selectedLanguage)).tag(selectedLanguage)
+                }
+                ForEach(languages, id: \.self) { language in
+                    Text(languageName(language)).tag(language)
+                }
+            }
+            .disabled(languages.isEmpty)
+        } variant: {
+            Picker("Country or accent", selection: Binding(
+                get: { model.settings.languageID },
+                set: { id in Task { await model.selectLanguage(id) } }
+            )) {
+                if !variants.contains(where: { $0.id == selectedID }) {
+                    Text(selectedID.isEmpty ? "—" : selectedID).tag(selectedID)
+                }
+                ForEach(variants) { option in
+                    Text(variantLabel(option)).tag(option.id)
+                }
+            }
+            .disabled(variants.isEmpty)
+        }
+    }
+
+    private var replyVoicePickers: some View {
+        let selectedID = model.settings.voiceID
+        let groups = Dictionary(grouping: model.voices, by: \.languageCode)
+        let languages = sortedLanguageCodes(groups.keys)
+        let recognitionLanguage = LanguageOption.languageCode(for: model.settings.languageID)
+        let selectedLanguage = model.voices.first { $0.id == selectedID }?.languageCode
+            ?? (groups[recognitionLanguage] == nil ? "" : recognitionLanguage)
+        let voices = groups[selectedLanguage] ?? []
+
+        return pairedPickers("Reply voice") {
+            Picker("Reply language", selection: Binding(
+                get: { selectedLanguage },
+                set: { language in
+                    guard language != selectedLanguage, let voice = groups[language]?.first else { return }
+                    model.selectVoice(voice.id)
+                }
+            )) {
+                if groups[selectedLanguage] == nil {
+                    Text(languageName(selectedLanguage)).tag(selectedLanguage)
+                }
+                ForEach(languages, id: \.self) { language in
+                    Text(languageName(language)).tag(language)
+                }
+            }
+        } variant: {
+            Picker("Voice", selection: Binding(
+                get: { model.settings.voiceID },
+                set: { model.selectVoice($0) }
+            )) {
+                if !voices.contains(where: { $0.id == selectedID }) {
+                    Text(selectedID.isEmpty ? "—" : String(localized: "Unavailable voice")).tag(selectedID)
+                }
+                ForEach(voices) { voice in
+                    Text(voice.pickerLabel).tag(voice.id)
+                }
+            }
+            .disabled(voices.isEmpty)
+        }
+    }
+
+    private func pairedPickers<Language: View, Variant: View>(
+        _ title: LocalizedStringKey,
+        @ViewBuilder language: () -> Language,
+        @ViewBuilder variant: () -> Variant
+    ) -> some View {
+        LabeledContent(title) {
+            HStack(spacing: 8) {
+                language().frame(width: 125)
+                variant().frame(width: 210)
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+        }
+    }
+
+    private func sortedLanguageCodes(_ codes: some Sequence<String>) -> [String] {
+        codes.sorted {
+            languageName($0).localizedStandardCompare(languageName($1)) == .orderedAscending
+        }
+    }
+
+    private func languageName(_ code: String) -> String {
+        code.isEmpty ? "—" : (Locale.current.localizedString(forLanguageCode: code) ?? code)
     }
 
     @ViewBuilder
@@ -143,14 +231,14 @@ struct SettingsView: View {
         }
     }
 
-    private func languageLabel(_ option: LanguageOption) -> String {
+    private func variantLabel(_ option: LanguageOption) -> String {
         var suffix = ""
         if !option.sttSupported {
-            suffix = " — TTS only"
+            suffix = " — recognition unavailable"
         } else if !option.sttInstalled {
             suffix = " — model to download"
         }
-        return option.displayName + suffix
+        return option.variantName + suffix
     }
 
     // MARK: Server

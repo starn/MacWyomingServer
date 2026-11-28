@@ -1,4 +1,5 @@
 #if canImport(Network)
+import Darwin
 import Foundation
 import Network
 import XCTest
@@ -37,7 +38,8 @@ final class ServerTests: XCTestCase {
             .audioStart(f), .audioChunk(f, audio: pcm16(frames: 1600)), .audioStop(),
             WyomingEvent(type: "synthesize", data: ["text": "Il est midi"]),
         ]))
-        XCTAssertEqual(try await client.nextEvent().type, "transcript")
+        let transcript = try await client.nextEvent()
+        XCTAssertEqual(transcript.type, "transcript")
         var types: [String] = []
         while types.last != "audio-stop" { types.append(try await client.nextEvent().type) }
         XCTAssertEqual(types.first, "audio-start")
@@ -125,7 +127,7 @@ final class ServerTests: XCTestCase {
         addr.sin_port = 0
         addr.sin_addr.s_addr = INADDR_ANY
         let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
         XCTAssertEqual(bound, 0)
         XCTAssertEqual(listen(fd, 1), 0)
