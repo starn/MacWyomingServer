@@ -3,10 +3,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct EchoMuseSettingsView: View {
-    private enum ImportKind { case certificate, privateKey, pkcs12, wakeModel(String) }
+    private enum ImportKind { case certificate, privateKey, pkcs12 }
 
     @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
     @State private var port = AppSettings.defaultEchoMusePort
     @State private var transport: EchoMuseTransport = .tls
     @State private var credentials = EchoMuseCredentials()
@@ -15,8 +14,6 @@ struct EchoMuseSettingsView: View {
     @State private var feedback: String?
     @State private var saveFailed = false
     @State private var loaded = false
-    @State private var uploadingDot: String?
-    @State private var uploadErrors: [String: String] = [:]
 
     var body: some View {
         Form {
@@ -63,62 +60,10 @@ struct EchoMuseSettingsView: View {
                     }
                 }
             }
-            Section {
-                Button("All Echo Dots Parameters…") {
-                    WindowPresentation.open(.echoMuseParameters) {
-                        openWindow(id: WindowPresentation.Scene.echoMuseParameters.rawValue)
-                    }
-                }
-            }
-            Section {
-                if model.echoMuseDevices.isEmpty {
-                    Text("No Echo Dots added yet.").foregroundStyle(.secondary)
-                }
-                ForEach(model.echoMuseDevices) { device in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(device.id).font(.headline)
-                        if let address = device.address {
-                            Text("Echo Dot IP: \(address)").foregroundStyle(.secondary)
-                        }
-                        if let port = device.port {
-                            Text("ESPHome port: \(port, format: .number.grouping(.never))").foregroundStyle(.secondary)
-                        }
-                        if let model = model.settings.echoMuseWakeModels[device.id] {
-                            Text("Wake word model: \(model.fileName)").foregroundStyle(.secondary)
-                        }
-                        HStack {
-                            Button("Home Assistant Setup…") { model.showEchoMuseSetup(for: device.id) }
-                                .disabled(device.port == nil)
-                            Button("Remove") { remove(device.id) }
-                                .disabled(uploadingDot == device.id)
-                        }
-                        HStack {
-                            Button("Import Wake Word Model…") { selectFile(.wakeModel(device.id)) }
-                                .disabled(model.isUploadingEchoMuseWakeModel || !model.echoMuseWakeUploadReady.contains(device.id))
-                                .help("Choose an OpenWakeWord .onnx classifier for this Dot. The Dot must be connected and listening locally.")
-                            if uploadingDot == device.id {
-                                ProgressView().controlSize(.small)
-                                Text("Installing model…").foregroundStyle(.secondary)
-                            }
-                        }
-                        if let error = uploadErrors[device.id] {
-                            Text(error).foregroundStyle(.red)
-                        }
-                    }
-                }
-            } header: {
-                Text("Echo Dots")
-            } footer: {
-                Text("A removed Echo Dot can be added again automatically when it reconnects.")
-            }
         }
         .formStyle(.grouped)
         .onAppear(perform: load)
         .fileImporter(isPresented: $importing, allowedContentTypes: importTypes) { result in
-            if case .wakeModel(let id) = importKind {
-                if case .success(let file) = result { uploadModel(file, to: id) }
-                return
-            }
             do {
                 let file = try result.get()
                 let hasAccess = file.startAccessingSecurityScopedResource()
@@ -138,7 +83,6 @@ struct EchoMuseSettingsView: View {
                     credentials.serverPrivateKeyPEM = nil
                     credentials.identityData = data
                     credentials.identityPassword = ""
-                case .wakeModel: break
                 }
                 feedback = nil
             } catch {
@@ -151,21 +95,7 @@ struct EchoMuseSettingsView: View {
     private var importTypes: [UTType] {
         switch importKind {
         case .pkcs12: return [.pkcs12]
-        case .wakeModel: return [UTType(filenameExtension: "onnx") ?? .data]
         default: return [.item]
-        }
-    }
-
-    private func uploadModel(_ url: URL, to id: String) {
-        uploadErrors[id] = nil
-        uploadingDot = id
-        Task {
-            defer { uploadingDot = nil }
-            do {
-                uploadErrors[id] = try await model.uploadEchoMuseWakeModel(from: url, to: [id])[id]
-            } catch {
-                uploadErrors[id] = error.localizedDescription
-            }
         }
     }
 
@@ -201,17 +131,6 @@ struct EchoMuseSettingsView: View {
             try model.refreshEchoMuseDevices(credentials)
             transport = credentials.selectedTransport
             loaded = true
-            saveFailed = false
-            feedback = nil
-        } catch {
-            saveFailed = true
-            feedback = error.localizedDescription
-        }
-    }
-
-    private func remove(_ id: String) {
-        do {
-            try model.removeEchoMuseDevice(id)
             saveFailed = false
             feedback = nil
         } catch {

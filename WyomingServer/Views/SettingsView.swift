@@ -7,24 +7,17 @@ import WyomingKit
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var portDraft = AppSettings.defaultPort
-    @State private var addressDraft = ""
 
     var body: some View {
         let settings = model.settings
         TabView {
-            Tab("Language", systemImage: "globe") {
+            Tab("Wyoming Server", systemImage: "network") {
                 Form {
+                    serverSection
                     languageSection
                 }
                 .formStyle(.grouped)
-                .frame(width: 560, height: 380)
-            }
-            Tab("Wyoming Server", systemImage: "network") {
-                Form {
-                    serverSection(settings: settings)
-                }
-                .formStyle(.grouped)
-                .frame(width: 560, height: 500)
+                .frame(width: 560, height: 560)
             }
             Tab("EchoMuse Controller", systemImage: "waveform") {
                 EchoMuseSettingsView()
@@ -42,7 +35,6 @@ struct SettingsView: View {
         }
         .onAppear {
             portDraft = model.settings.port
-            addressDraft = model.settings.allowedAddress
             model.loginItem.refresh()
             model.refreshAddresses()
         }
@@ -243,7 +235,8 @@ struct SettingsView: View {
 
     // MARK: Server
 
-    private func serverSection(settings: AppSettings) -> some View {
+    /// Addresses are shown on the menu bar diagram.
+    private var serverSection: some View {
         Section {
             LabeledContent("Status") {
                 Text(serverStateText)
@@ -265,45 +258,6 @@ struct SettingsView: View {
             if !(1024...65535).contains(portDraft) {
                 Text("Choose a port between 1024 and 65535.").font(.caption).foregroundStyle(.red)
             }
-
-            LabeledContent("Address for Home Assistant") {
-                VStack(alignment: .trailing, spacing: 2) {
-                    if model.addresses.isEmpty {
-                        Text("No active network interface").foregroundStyle(.secondary)
-                    }
-                    ForEach(model.addresses) { entry in
-                        HStack(spacing: 6) {
-                            Text("Host \(entry.address) · Port \(String(model.settings.port))")
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(entry.address, forType: .string)
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Copy the \(entry.interface) address")
-                        }
-                    }
-                }
-            }
-
-            Toggle("Only accept Home Assistant's IP address", isOn: Binding(
-                get: { settings.restrictToAddress },
-                set: { settings.restrictToAddress = $0; Task { await model.applyNetworkSettings() } }
-            ))
-            if settings.restrictToAddress {
-                HStack {
-                    TextField("e.g. 192.168.1.50", text: $addressDraft)
-                    Button("Apply") {
-                        settings.allowedAddress = addressDraft.trimmingCharacters(in: .whitespaces)
-                        Task { await model.applyNetworkSettings() }
-                    }
-                    .disabled(NetworkAddressPolicy.parse(addressDraft) == nil || addressDraft == settings.allowedAddress)
-                }
-            }
-
             HStack {
                 if model.serverState.isRunning {
                     Button("Stop Server") { Task { await model.stopServer() } }
@@ -315,7 +269,7 @@ struct SettingsView: View {
         } header: {
             Text("Wyoming Server")
         } footer: {
-            Text("Without a restriction, only local network addresses (private, link-local, loopback) are accepted. Never forward this port on your Internet router: Wyoming is neither encrypted nor authenticated.")
+            Text("Only local network addresses (private, link-local, loopback) are accepted. Never forward this port on your Internet router: Wyoming is neither encrypted nor authenticated.")
         }
     }
 

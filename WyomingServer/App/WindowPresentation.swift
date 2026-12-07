@@ -3,18 +3,44 @@ import SwiftUI
 
 @MainActor
 enum WindowPresentation {
-    enum Scene: String { case logs, test, settings, echoMuseParameters }
+    enum Scene: String, CaseIterable {
+        case logs, test, settings, echoMuseParameters, timersAndAlarms
+    }
+
+    private static func configure(_ window: NSWindow) {
+        window.level = .floating
+        window.hidesOnDeactivate = false
+        window.collectionBehavior = window.collectionBehavior.subtracting(.canJoinAllSpaces).union(.moveToActiveSpace)
+    }
 
     private static let windows = NSMapTable<NSString, NSWindow>.strongToWeakObjects()
-    private static var pending: Scene?
+    private static var presentation: Task<Void, Never>?
 
     static func open(_ scene: Scene, using open: @escaping () -> Void) {
-        // Let the native status-item menu dismiss before asking macOS for focus.
-        DispatchQueue.main.async {
-            pending = scene
+        presentation?.cancel()
+        presentation = Task { @MainActor in
+            // A native status-item menu can still be closing when its action runs.
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled else { return }
             NSApp.activate()
             open()
-            DispatchQueue.main.async { frontIfRequested(scene) }
+
+            // SwiftUI can publish the NSWindow before ordering it, and AppKit can
+            // activate after the first order request. Wait for both to settle.
+            var raisedWindow: NSWindow?
+            for delay in [0, 60, 120, 240, 480] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { return }
+                guard let window = windows.object(forKey: scene.rawValue as NSString),
+                      window.isVisible || window.isMiniaturized else {
+                    if raisedWindow != nil { return }
+                    continue
+                }
+                if window === raisedWindow, NSApp.isActive, window.isKeyWindow, window.isOnActiveSpace { return }
+                configure(window)
+                bringForward(window)
+                raisedWindow = window
+            }
         }
     }
 
@@ -24,13 +50,6 @@ enum WindowPresentation {
         // The activation request may still be pending when the window is ordered.
         window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
-    }
-
-    private static func frontIfRequested(_ scene: Scene) {
-        guard pending == scene, let window = windows.object(forKey: scene.rawValue as NSString),
-              window.isVisible || window.isMiniaturized else { return }
-        pending = nil
-        bringForward(window)
     }
 
     struct WindowReader: NSViewRepresentable {
@@ -55,8 +74,8 @@ enum WindowPresentation {
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
                 guard let window else { return }
+                configure(window)
                 windows.setObject(window, forKey: scene.rawValue as NSString)
-                DispatchQueue.main.async { [scene] in frontIfRequested(scene) }
             }
         }
     }

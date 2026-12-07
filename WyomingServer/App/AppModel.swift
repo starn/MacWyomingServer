@@ -4,6 +4,7 @@ import Foundation
 import Observation
 import Speech
 import SwiftUI
+import UniformTypeIdentifiers
 import WyomingKit
 
 /// Main model: settings, server state, languages/voices, local tests and activity log.
@@ -43,6 +44,10 @@ final class AppModel {
     let settings = AppSettings()
     let loginItem = LoginItemController()
     let logs = LogStore()
+    let schedules: ScheduleEngine
+    @ObservationIgnored private let scheduleDelivery: ScheduleDelivery
+    @ObservationIgnored private let scheduleVoice: ScheduleVoice
+    private(set) var scheduleConnectedDots: Set<String> = []
 
     private(set) var serverState: ServerState = .stopped
     private(set) var echoMuseState: ServerState = .stopped
@@ -59,6 +64,22 @@ final class AppModel {
     private var echoMuseSetupIDs = Set<String>()
     private(set) var echoMuseWakeUploadReady = Set<String>()
     private(set) var isUploadingEchoMuseWakeModel = false
+    /// Per-Dot wake word model install started from the menu bar diagram, and its last error.
+    private(set) var echoMuseWakeUploadTarget: String?
+    private(set) var echoMuseWakeUploadErrors: [String: String] = [:]
+    /// Echo Dot whose voice turn is in progress and its stage (Info diagram).
+    private(set) var echoMuseActiveDot: String?
+    private(set) var echoMuseTurnPhase: EchoMuseTurnPhase = .idle
+
+    /// What the Wyoming server is doing right now (Info diagram).
+    enum WyomingActivity: Equatable {
+        case idle, receivingAudio, transcribing, synthesizing
+    }
+
+    private(set) var wyomingActivity: WyomingActivity = .idle
+    /// Address of the last Wyoming client, usually Home Assistant (menu bar diagram).
+    private(set) var wyomingClientAddress: String?
+    @ObservationIgnored private var wyomingIdleTask: Task<Void, Never>?
 
     var echoMuseDevices: [EchoMuseDevice] {
         echoMuseDeviceIDs.map {
@@ -109,6 +130,10 @@ final class AppModel {
     }
 
     init() {
+        let engine = ScheduleEngine(store: .application)
+        schedules = engine
+        scheduleDelivery = ScheduleDelivery(engine: engine)
+        scheduleVoice = ScheduleVoice(engine: engine)
         serviceState = VoiceServiceState(appName: Self.appName, appVersion: Self.appVersion)
         voicesObserver = NotificationCenter.default.addObserver(
             forName: AVSpeechSynthesizer.availableVoicesDidChangeNotification, object: nil, queue: .main
@@ -126,9 +151,25 @@ final class AppModel {
         didBootstrap = true
         logInfo("App started (version \(Self.appVersion))")
         refreshAddresses()
+        scheduleDelivery.availableDots = { [weak self] in self?.echoMuse?.scheduleReadyDots ?? [] }
+        scheduleDelivery.setRinging = { [weak self] id, ringing in
+            self?.echoMuse?.setScheduleRinging(ringing, on: id)
+        }
+        scheduleDelivery.play = { [weak self] item, announce in
+            await self?.echoMuse?.playSchedule(item, announce: announce) ?? false
+        }
+        scheduleDelivery.report = { [weak self] message in self?.logs.error("Timers & Alarms · " + message) }
+        if let message = schedules.storageError { logs.error("Timers & Alarms · " + message) }
+        scheduleDelivery.start()
         await reloadCatalog()
         if settings.startServerOnLaunch {
             await startServer()
+        } else if settings.echoMuseEnabled {
+            do {
+                try refreshEchoMuseDevices(EchoMuseCredentials.load())
+            } catch {
+                logEchoMuse(.warning, error.localizedDescription)
+            }
         }
     }
 
@@ -139,7 +180,31 @@ final class AppModel {
     }
 
     private func record(_ event: WyomingLogEvent) {
+        if case .clientConnected(let address) = event { wyomingClientAddress = address }
+        updateWyomingActivity(for: event)
         logs.record(event, verbosity: settings.logVerbosity)
+    }
+
+    /// Short steps (a 0.1 s transcription) stay visible for a moment in the Info diagram.
+    private func updateWyomingActivity(for event: WyomingLogEvent) {
+        let next: WyomingActivity
+        switch event {
+        case .transcriptionStarted: next = .receivingAudio
+        case .audioReceived: next = .transcribing
+        case .synthesisRequested: next = .synthesizing
+        case .transcriptSent, .audioSent, .errorSent, .protocolError, .clientDisconnected: next = .idle
+        default: return
+        }
+        wyomingIdleTask?.cancel()
+        guard next == .idle else {
+            wyomingActivity = next
+            return
+        }
+        wyomingIdleTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            self?.wyomingActivity = .idle
+        }
     }
 
     // MARK: Languages and voices
@@ -314,6 +379,8 @@ final class AppModel {
         server = nil
         await current.stop()
         connectionCount = 0
+        wyomingIdleTask?.cancel()
+        wyomingActivity = .idle
         serverState = .stopped
         logInfo("Server stopped")
     }
@@ -401,6 +468,37 @@ final class AppModel {
         logEchoMuse(.info, "Removed Echo Dot \(id)")
     }
 
+    /// Remove action of the menu bar diagram; a failure is reported in the log.
+    func removeEchoMuseDot(_ id: String) {
+        do {
+            try removeEchoMuseDevice(id)
+        } catch {
+            logEchoMuse(.error, "Could not remove Echo Dot \(id): \(error.localizedDescription)")
+        }
+    }
+
+    /// Chooses an OpenWakeWord .onnx model and installs it on one Dot. The open panel and the
+    /// upload live here, not in the menu bar panel, which closes when the open panel appears.
+    func chooseEchoMuseWakeModel(for id: String) {
+        Task {
+            let panel = NSOpenPanel()
+            panel.title = "Import Wake Word Model"
+            panel.allowedContentTypes = [UTType(filenameExtension: "onnx") ?? .data]
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = false
+            NSApp.activate()
+            guard await panel.begin() == .OK, let url = panel.url else { return }
+            echoMuseWakeUploadErrors[id] = nil
+            echoMuseWakeUploadTarget = id
+            defer { echoMuseWakeUploadTarget = nil }
+            do {
+                echoMuseWakeUploadErrors[id] = try await uploadEchoMuseWakeModel(from: url, to: [id])[id]
+            } catch {
+                echoMuseWakeUploadErrors[id] = error.localizedDescription
+            }
+        }
+    }
+
     func showEchoMuseSetup(for id: String) {
         guard echoMuseDeviceIDs.contains(id), echoMuseDevicePorts[id] != nil else { return }
         refreshAddresses()
@@ -409,8 +507,8 @@ final class AppModel {
             let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 510, height: 340),
                                 styleMask: [.titled, .utilityWindow], backing: .buffered, defer: false)
             panel.title = "Home Assistant Setup"
-            panel.isFloatingPanel = false
-            panel.level = .normal
+            panel.isFloatingPanel = true
+            panel.level = .floating
             panel.hidesOnDeactivate = false
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.contentViewController = NSHostingController(rootView: EchoMuseSetupView().environment(self))
@@ -489,7 +587,8 @@ final class AppModel {
                 ringColors: settings.echoMuseRingColors,
                 wakeModels: settings.echoMuseWakeModels,
                 dotParameters: settings.echoMuseDotParameters)
-            let controller = try EchoMuseController(configuration: configuration, log: { [weak self] level, message in
+            let controller = try EchoMuseController(configuration: configuration, scheduleVoice: scheduleVoice,
+                                                    speechState: serviceState, log: { [weak self] level, message in
                 self?.logEchoMuse(level, message)
             }, state: { [weak self] result in
                 guard let self else { return }
@@ -508,9 +607,29 @@ final class AppModel {
                 self.echoMuseDotAddresses[dot.id] = dot.address
                 if newlyApproved { self.showEchoMuseSetup(for: dot.id) }
             }
+            controller.onTurnPhase = { [weak self] id, phase in
+                self?.echoMuseActiveDot = id
+                self?.echoMuseTurnPhase = phase
+            }
             controller.onWakeUploadAvailability = { [weak self] id, ready in
                 if ready { self?.echoMuseWakeUploadReady.insert(id) }
                 else { self?.echoMuseWakeUploadReady.remove(id) }
+            }
+            controller.onAudioAvailability = { [weak self] id, ready in
+                guard let self else { return }
+                if ready {
+                    if self.scheduleConnectedDots.insert(id).inserted, self.schedules.active(on: id) != nil {
+                        self.logEchoMuse(.info, "\(id) audio reconnected with a ringing occurrence")
+                    }
+                } else {
+                    self.scheduleConnectedDots.remove(id)
+                }
+                self.scheduleDelivery.refresh()
+            }
+            controller.onScheduleStopRequested = { [weak self] id in
+                guard let self, let ringing = self.schedules.active(on: id) else { return false }
+                try self.schedules.dismiss(ringing.id)
+                return true
             }
             try refreshEchoMuseDevices(credentials)
             echoMuse = controller
@@ -581,6 +700,9 @@ final class AppModel {
         echoMuse?.stop()
         echoMuse = nil
         echoMuseWakeUploadReady.removeAll()
+        echoMuseActiveDot = nil
+        echoMuseTurnPhase = .idle
+        scheduleConnectedDots.removeAll()
         echoMuseState = .stopped
         if wasActive { logEchoMuse(.info, "Controller stopped") }
     }

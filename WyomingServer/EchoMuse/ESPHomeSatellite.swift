@@ -9,6 +9,7 @@ final class ESPHomeSatellite {
     private let discovery: ESPHomeDiscovery
     private var peers: [ObjectIdentifier: ESPHomeConnection] = [:]
     private(set) var assistant: ESPHomeConnection?
+    private var voiceInteraction = false
     var hasAPIConnection: Bool { peers.values.contains { $0.isAPIConnected } }
     private var stopping = false
     private let log: (LogEntry.Level, String) -> Void
@@ -62,6 +63,12 @@ final class ESPHomeSatellite {
         for peer in Array(peers.values) { peer.close() }
     }
 
+    func setVoiceInteraction(_ active: Bool) {
+        guard voiceInteraction != active else { return }
+        voiceInteraction = active
+        for peer in Array(peers.values) { peer.setVoiceInteraction(active) }
+    }
+
     private func accept(_ connection: NWConnection) {
         guard peers.count < 8 else {
             connection.cancel()
@@ -75,6 +82,7 @@ final class ESPHomeSatellite {
             return
         }
         let peer = ESPHomeConnection(connection: connection, configuration: configuration, log: log)
+        peer.setVoiceInteraction(voiceInteraction)
         peers[ObjectIdentifier(peer)] = peer
         peer.onSubscribe = { [weak self] peer, enabled in
             guard let self else { return }
@@ -117,7 +125,8 @@ final class ESPHomeConnection {
         case helloRequest = 1, helloResponse = 2, authenticationRequest = 3, authenticationResponse = 4
         case disconnectRequest = 5, disconnectResponse = 6, pingRequest = 7, pingResponse = 8
         case deviceInfoRequest = 9, deviceInfoResponse = 10
-        case listEntitiesRequest = 11, listEntitiesDone = 19
+        case listEntitiesRequest = 11, listBinarySensor = 12, listEntitiesDone = 19
+        case subscribeStates = 20, binarySensorState = 21
         case subscribeVoice = 89, voiceRequest = 90, voiceResponse = 91, voiceEvent = 92
         case voiceAudio = 106, voiceAnnounceFinished = 120
         case voiceConfigurationRequest = 121, voiceConfigurationResponse = 122
@@ -138,6 +147,8 @@ final class ESPHomeConnection {
     private var receivedAt = ContinuousClock.now
     private var open = true
     private var closing = false
+    private var subscribedToStates = false
+    private var voiceInteraction = false
     private let log: (LogEntry.Level, String) -> Void
     var isAPIConnected: Bool { open && !closing && stage == .connected }
 
@@ -188,9 +199,22 @@ final class ESPHomeConnection {
         onClose?(self)
     }
 
+    func setVoiceInteraction(_ active: Bool) {
+        guard voiceInteraction != active else { return }
+        voiceInteraction = active
+        if subscribedToStates { send(.binarySensorState, ESPHomeVoiceInteractionSensor.state(active)) }
+    }
+
     func requestVoice(start: Bool) {
         var payload = ESPHomeProtobuf()
         payload.number(1, start ? 1 : 0)
+        if start {
+            // VoiceAssistantRequest.audio_settings (4): volume_multiplier (3) = 1.0, ESPHome's default.
+            // Home Assistant 2026.12+ multiplies microphone audio by this value; unset decodes as 0.0 (silence).
+            var audioSettings = ESPHomeProtobuf()
+            audioSettings.fixed32(3, Float(1).bitPattern)
+            payload.bytes(4, audioSettings.encoded)
+        }
         send(.voiceRequest, payload)
     }
 
@@ -372,8 +396,12 @@ final class ESPHomeConnection {
             send(.deviceInfoResponse, info)
             log(.info, "ESPHome device info sent (voice and API audio advertised)")
         case .listEntitiesRequest:
+            send(.listBinarySensor, ESPHomeVoiceInteractionSensor.info())
             send(.listEntitiesDone)
-            log(.info, "ESPHome entity list sent")
+            log(.info, "ESPHome entity list sent (Wyoming voice interaction)")
+        case .subscribeStates:
+            subscribedToStates = true
+            send(.binarySensorState, ESPHomeVoiceInteractionSensor.state(voiceInteraction))
         case .subscribeVoice:
             let subscribe = payload.number(1) != 0
             let flags = payload.number(2)
@@ -428,5 +456,26 @@ final class ESPHomeConnection {
                 if error != nil || closeAfter { self.close() }
             }
         })
+    }
+}
+
+/// The key is stable across launches. ESPHome scopes it to each satellite.
+enum ESPHomeVoiceInteractionSensor {
+    private static let key: UInt32 = 0x574F594D
+
+    static func info() -> ESPHomeProtobuf {
+        var payload = ESPHomeProtobuf()
+        payload.string(1, "wyoming_voice_interaction")
+        payload.fixed32(2, key)
+        payload.string(3, "Wyoming voice interaction")
+        payload.string(8, "mdi:microphone")
+        return payload
+    }
+
+    static func state(_ active: Bool) -> ESPHomeProtobuf {
+        var payload = ESPHomeProtobuf()
+        payload.fixed32(1, key)
+        payload.number(2, active ? 1 : 0)
+        return payload
     }
 }

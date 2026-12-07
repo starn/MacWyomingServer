@@ -41,11 +41,52 @@ struct EchoMuseParametersView: View {
             Section("Audio") {
                 slider("Speaker volume", value: $parameters.volume, range: 0...100, initial: 40, unit: "%")
                 slider("Microphone gain", value: $parameters.micGainDB, range: 0...42, initial: 24, unit: " dB")
+                Toggle("Noise suppression", isOn: Binding(
+                    get: { parameters.noiseSuppression == true },
+                    set: { parameters.noiseSuppression = $0 ? true : nil }
+                ))
+                .help("Reduce steady background noise on this Mac before transcription and silence detection.")
                 Picker("Echo cancellation", selection: $parameters.echoCancellation) {
                     Text("Use Dot setting").tag(nil as Bool?)
                     Text("On").tag(true as Bool?)
                     Text("Off").tag(false as Bool?)
                 }
+            }
+            Section("End of Speech") {
+                Stepper(value: Binding(
+                    get: { parameters.speechDurationLimit },
+                    set: { parameters.maximumSpeechSeconds = $0 == EchoMuseDotParameters.maximumSpeechRange.upperBound ? nil : $0 }
+                ), in: EchoMuseDotParameters.maximumSpeechRange) {
+                    LabeledContent("Maximum speech duration", value: "\(parameters.speechDurationLimit) s")
+                }
+                .help("Limit how long the microphone stays open after a command starts.")
+                Stepper(value: Binding(
+                    get: { parameters.silenceDurationLimit },
+                    set: { parameters.maximumSilenceMilliseconds = $0 == EchoMuseDotParameters.defaultSilenceMilliseconds ? nil : $0 }
+                ), in: EchoMuseDotParameters.maximumSilenceRange, step: 100) {
+                    let seconds = Double(parameters.silenceDurationLimit) / 1000
+                    LabeledContent("Maximum silence after speech", value: "\(seconds.formatted(.number.precision(.fractionLength(1)))) s")
+                }
+                .help("Shorten the pause after a command spoken with the wake word. Use a longer pause if commands get cut off.")
+                LabeledContent("Silence threshold") {
+                    Slider(value: Binding(
+                        get: { Double(parameters.displayedEndOfSpeechThresholdDBFS) },
+                        set: { parameters.endOfSpeechThresholdDBFS = Int($0.rounded()) }
+                    ), in: Double(EchoMuseDotParameters.endOfSpeechThresholdRange.lowerBound)
+                        ... Double(EchoMuseDotParameters.endOfSpeechThresholdRange.upperBound), step: 1)
+                    .accessibilityLabel("Silence threshold")
+                    .accessibilityValue(Text("\(parameters.displayedEndOfSpeechThresholdDBFS) dBFS"))
+                    .frame(idealWidth: 175)
+                    Text("\(parameters.displayedEndOfSpeechThresholdDBFS) dBFS")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 74, alignment: .trailing)
+                }
+                Text("Raise the threshold toward 0 if background noise keeps the microphone open. Lower it if quiet speech is cut off.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Reset Silence Threshold") { parameters.endOfSpeechThresholdDBFS = nil }
+                    .disabled(parameters.endOfSpeechThresholdDBFS == nil)
             }
             Section("LED Ring") {
                 ColorPicker("Listening", selection: ringColor(\.listening), supportsOpacity: false)
@@ -60,6 +101,13 @@ struct EchoMuseParametersView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
+                Button("Reset") {
+                    parameters = EchoMuseDotParameters()
+                    colors = EchoMuseRingColors()
+                }
+                .disabled(model.isUploadingEchoMuseWakeModel ||
+                          (parameters == EchoMuseDotParameters() && colors == EchoMuseRingColors()))
+                .help("Restore the default settings in this form. Click \"Apply to All Dots\" to send them to the Dots.")
                 Button("Apply to All Dots") {
                     model.setEchoMuseDotParameters(parameters, colors: colors)
                 }

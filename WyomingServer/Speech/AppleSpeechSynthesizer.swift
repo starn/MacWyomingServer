@@ -8,7 +8,11 @@ struct AppleTextToSpeechEngine: TextToSpeechEngine {
     let state: VoiceServiceState
 
     func synthesize(text: String, voice: String?, language: String?) -> AsyncThrowingStream<SynthesisOutput, Error> {
-        let resolved = state.resolveVoice(requested: voice)
+        synthesizeLocally(text: text, language: nil)
+    }
+
+    func synthesizeLocally(text: String, language: String?) -> AsyncThrowingStream<SynthesisOutput, Error> {
+        let resolved = state.resolveVoice(requested: nil, localLanguage: language)
         return AsyncThrowingStream { continuation in
             guard let resolved else {
                 continuation.finish(throwing: VoiceServiceError(

@@ -22,7 +22,7 @@ struct WyomingServerApp: App {
                 .renderingMode(.template)
                 .accessibilityLabel(Text(model.serverState.isRunning ? "Wyoming Server, running" : "Wyoming Server, stopped"))
         }
-        .menuBarExtraStyle(.menu)
+        .menuBarExtraStyle(.window)
 
         Window("Logs", id: WindowPresentation.Scene.logs.rawValue) {
             LogsView()
@@ -48,6 +48,15 @@ struct WyomingServerApp: App {
                 .background(WindowPresentation.WindowReader(scene: .echoMuseParameters))
         }
         .defaultSize(width: 530, height: 650)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+
+        Window("Timers & Alarms", id: WindowPresentation.Scene.timersAndAlarms.rawValue) {
+            TimersAndAlarmsView()
+                .environment(model)
+                .background(WindowPresentation.WindowReader(scene: .timersAndAlarms))
+        }
+        .defaultSize(width: 650, height: 480)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 

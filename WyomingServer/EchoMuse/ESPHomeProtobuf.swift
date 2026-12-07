@@ -1,6 +1,6 @@
 import Foundation
 
-/// The unsigned and length-delimited fields used by the ESPHome voice API.
+/// The protobuf fields used by the ESPHome voice and entity APIs.
 struct ESPHomeProtobuf {
     private(set) var encoded = Data()
     private var numbers: [Int: UInt64] = [:]
@@ -51,6 +51,11 @@ struct ESPHomeProtobuf {
         guard value != 0 else { return }
         appendVarint(UInt64(field << 3))
         appendVarint(value)
+    }
+
+    mutating func fixed32(_ field: Int, _ value: UInt32) {
+        appendVarint(UInt64((field << 3) | 5))
+        withUnsafeBytes(of: value.littleEndian) { encoded.append(contentsOf: $0) }
     }
 
     mutating func string(_ field: Int, _ value: String) { bytes(field, Data(value.utf8)) }

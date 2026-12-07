@@ -1,6 +1,6 @@
 # Home Assistant + EchoMuse : ajout, sélection et test
 
-EchoMuse fait apparaître l'Echo Dot dans Home Assistant comme un satellite vocal **ESPHome** ordinaire. C'est le pipeline Assist de Home Assistant qui fait la transcription et la synthèse. L'app n'a donc rien à savoir d'EchoMuse : il suffit qu'il soit le fournisseur STT/TTS du pipeline (l'« assistant ») utilisé par le Dot.
+EchoMuse fait apparaître l'Echo Dot dans Home Assistant comme un satellite vocal **ESPHome** ordinaire. Assist transcrit les demandes domotiques et synthétise ses réponses avec les fournisseurs configurés dans son pipeline. Avec le modèle Apple français ou anglais installé, WyomingServer transcrit d'abord la commande pour gérer localement les [minuteurs et alarmes](4-ECHOMUSE.md#local-timers-and-alarms). Les autres demandes continuent vers Assist.
 
 ```
 Echo Dot (EchoMuse) ──audio──▶ Home Assistant (Assist) ──Wyoming TCP──▶ Wyoming Server (Mac)
@@ -48,6 +48,22 @@ Si seule l'entité TTS apparaît, le modèle de transcription n'était pas insta
 4. Côté Mac, le menu **Logs** affiche chaque étape (« Audio received: 3.0 s », « Text sent: … »). En verbosité *Verbose*, il montre aussi le texte dit et la réponse. La fenêtre du menu indique le nombre de sessions ouvertes pendant chaque requête.
 
 Pour tester sans parler : dans **Assist** (icône de conversation), tapez une phrase pour vérifier le TTS. Ou ouvrez **Outils de développement > Actions**, `tts.speak` avec `entity_id: tts.wyoming_server_tts` et un `media_player` de votre choix.
+
+### Mettre un lecteur en sourdine dès le mot d’activation
+
+Le satellite Assist passe à `listening` dès que Home Assistant démarre
+la reconnaissance à la suite du mot d’activation ou du bouton d’action.
+WyomingServer garde l’audio sur le Mac pendant le routage local. Pour un
+minuteur ou une alarme traités sur le Mac, la session Assist est annulée
+avant l’envoi de l’audio. Une automatisation existante déclenchée par
+`assist_satellite.*` à l’état `listening` peut ainsi continuer à couper le son
+pendant la prise de parole.
+
+Le capteur binaire **Wyoming voice interaction** reste disponible pour les
+automatisations qui suivent tout l’échange, y compris les questions de
+clarification. Il passe à `on` à l’activation et à `off` à la fin de l’échange.
+Il appartient au même appareil que le satellite Assist et hérite de sa pièce,
+sauf si une pièce a été attribuée spécifiquement au capteur.
 
 ## 5. Réseau local sans exposition Internet
 

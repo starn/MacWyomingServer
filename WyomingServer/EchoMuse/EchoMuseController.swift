@@ -9,6 +9,11 @@ struct DiscoveredEchoDot: Identifiable, Equatable {
     let address: String
 }
 
+/// Stage of the voice turn in progress, reported for the Info diagram.
+enum EchoMuseTurnPhase: Equatable {
+    case idle, listening, processing, replying
+}
+
 @MainActor
 final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
     @MainActor
@@ -17,7 +22,11 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         let supportsLEDAnimation: Bool
         let supportsWakeModels: Bool
         var audio: EchoMuseSocket?
+        var playback: EchoMusePlayback?
         var listenState = "unknown"
+        var muted = false
+        var scheduleRinging = false
+        var speakerLevel: Int?
         var lastSession: UInt32?
         var earlySession: UInt32?
         var earlyAudio: [Data] = []
@@ -29,58 +38,94 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             supportsWakeModels = capabilities.contains("oww_shadow")
         }
 
-        func clearRing() {
-            setRing(0, timeout: 0)
-        }
-
-        func setRing(_ color: Int, listening: Bool = false, timeout: Int) {
-            if supportsLEDAnimation {
-                let animation = timeout == 0 ? ["pattern": "off"]
-                    : EchoMuseRingColors.animation(color, listening: listening, timeout: timeout)
+        func restoreIdleRing() {
+            if scheduleRinging && supportsLEDAnimation {
+                let animation = EchoMuseRingColors.animation(EchoMuseRingColors.alarm, timeout: Int(ScheduleEngine.ringDuration))
                 control.sendJSON(["type": "led_anim", "anim": animation])
             } else {
-                let rgb = EchoMuseRingColors.rgb(color)
-                let leds = (0..<12).map { ["id": $0, "r": rgb[0], "g": rgb[1], "b": rgb[2]] }
-                control.sendJSON(["type": "leds", "leds": leds, "listening": listening])
+                setRing(scheduleRinging ? EchoMuseRingColors.alarm : 0)
+            }
+        }
+
+        func setRing(_ color: Int, listening: Bool = false) {
+            // Voice indicators are solid. A frame paints them directly and replaces any alarm animation.
+            control.sendJSON(EchoMuseRingColors.frameMessage(color, listening: listening))
+        }
+
+        func stopCapture(session: UInt32?, bounded: Bool, reason: String) {
+            if bounded {
+                control.sendJSON(["type": "mic_stop"])
+            } else if let session {
+                control.sendJSON(["type": "listen_close", "session": session, "reason": reason])
             }
         }
 
         func closeListen(session: UInt32, reason: String) {
-            control.sendJSON(["type": "listen_close", "session": session, "reason": reason])
+            stopCapture(session: session, bounded: false, reason: reason)
             // EchoMuse closes the microphone gate and leaves the ring under controller control.
-            clearRing()
+            restoreIdleRing()
         }
     }
 
     private final class Turn {
         let deviceID: String
-        let session: UInt32
+        let session: UInt32?
+        let followUpDepth: Int
+        var isFollowUp: Bool { followUpDepth > 0 }
+        var usesBoundedCapture: Bool { session == nil || isFollowUp }
+        var sessionLabel: String { session.map(String.init) ?? "button" }
+        var boundedCaptureLabel: String { isFollowUp ? "follow_up" : "button" }
         let socket: EchoMuseSocket
-        let assistant: ESPHomeConnection
+        let languageID: String
+        let routingLanguage: ScheduleLanguage?
+        let endOfSpeechThresholdRMS: Double
+        let maximumSilenceBytes: Int
+        let maximumCaptureSeconds: Int
+        let noiseSuppressor: PCMNoiseSuppressor?
+        var filteredMicrophoneEnergy = 0.0
+        let capture: AsyncStream<Data>
+        let captureInput: AsyncStream<Data>.Continuation
+        var assistant: ESPHomeConnection?
+        // While local routing is pending, Assist may listen but receives no microphone audio.
+        var routing: Task<Void, Never>?
+        var replay: Task<Void, Never>?
         let reply: AsyncStream<Data>
         let replyInput: AsyncStream<Data>.Continuation
         let converter: StreamingConverter
         var work: Task<Void, Never>?
         var deadline: Task<Void, Never>?
+        var captureDeadline: Task<Void, Never>?
+        var boundedCaptureEnd: Task<Void, Never>?
+        var lastBoundedAudio: ContinuousClock.Instant?
         var audioAccepted = false
         var pendingCapture: [Data] = []
         var capturing = true
         var expectsReply = false
         var receivingReply = false
-        var playbackOpen = false
         var replyRingShown = false
         var replyBytes = 0
+        var replyPeak = 0.0
         var speechSeconds = 0.0
-        var silenceSeconds = 0.0
+        var silenceBytes = 0
+        var confirmedTrailingSilenceBytes = 0
         var audioBytes = 0
         var microphoneEnergy = 0.0
         var loudestFrameRMS = 0.0
 
-        init(deviceID: String, session: UInt32, socket: EchoMuseSocket, assistant: ESPHomeConnection) {
+        init(deviceID: String, session: UInt32?, socket: EchoMuseSocket, languageID: String,
+             routingLanguage: ScheduleLanguage?, parameters: EchoMuseDotParameters, followUpDepth: Int = 0) {
             self.deviceID = deviceID
             self.session = session
+            self.followUpDepth = followUpDepth
             self.socket = socket
-            self.assistant = assistant
+            self.languageID = languageID
+            self.routingLanguage = routingLanguage
+            endOfSpeechThresholdRMS = parameters.endOfSpeechThresholdRMS
+            maximumSilenceBytes = parameters.silenceDurationLimit * EchoMuseAssistReplay.bytesPerSecond / 1000
+            maximumCaptureSeconds = session == nil || followUpDepth > 0
+                ? min(15, parameters.speechDurationLimit) : parameters.speechDurationLimit
+            noiseSuppressor = parameters.noiseSuppression == true ? PCMNoiseSuppressor() : nil
+            (capture, captureInput) = AsyncStream.makeStream()
             (reply, replyInput) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(400))
             converter = StreamingConverter(outputFormat: PCM.avFormat(for: AudioFormat(rate: 48000, width: 2, channels: 1))!)
         }
@@ -90,11 +135,14 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             let data = PCM.data(fromInt16Interleaved: buffer)
             replyBytes += data.count
             guard replyBytes <= 120 * 96000 else { return false }
+            replyPeak = max(replyPeak, PCM.peakInt16(data))
             if case .enqueued = replyInput.yield(data) { return true }
             return false
         }
     }
 
+    private let scheduleVoice: ScheduleVoice
+    private let speechState: VoiceServiceState
     private let configuration: EchoMuseConfiguration
     private var link: EchoMuseConfiguration.Link
     private var bannedIDs: Set<String>
@@ -108,20 +156,33 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
 
     var onDiscovery: ((DiscoveredEchoDot, String?) -> DiscoveryDecision)?
     var onRegistered: ((DiscoveredEchoDot, Bool) -> Void)?
+    var onAudioAvailability: ((String, Bool) -> Void)?
+    var onScheduleStopRequested: ((String) throws -> Bool)?
     var onWakeUploadAvailability: ((String, Bool) -> Void)?
+    /// Dot whose voice turn is in progress (nil when idle) and the turn's stage.
+    var onTurnPhase: ((String?, EchoMuseTurnPhase) -> Void)?
     private let listener: NWListener
     private let discovery: NetService
     private var sockets: [ObjectIdentifier: EchoMuseSocket] = [:]
     private var dots: [String: Dot] = [:]
     private var modelUploads: [String: EchoMuseWakeUpload] = [:]
-    private var changingModelIDs = Set<String>()
-    private var active: Turn?
+    private var active: Turn? {
+        didSet {
+            if active !== oldValue { onTurnPhase?(active?.deviceID, active == nil ? .idle : .listening) }
+            guard oldValue?.deviceID != active?.deviceID else { return }
+            if let id = oldValue?.deviceID { satellites[id]?.setVoiceInteraction(false) }
+            if let id = active?.deviceID { satellites[id]?.setVoiceInteraction(true) }
+        }
+    }
     private var stopping = false
     private var lastRejectedAt: ContinuousClock.Instant?
 
-    init(configuration: EchoMuseConfiguration, log: @escaping (LogEntry.Level, String) -> Void,
+    init(configuration: EchoMuseConfiguration, scheduleVoice: ScheduleVoice, speechState: VoiceServiceState,
+         log: @escaping (LogEntry.Level, String) -> Void,
          state: @escaping (Result<UInt16, Error>) -> Void) throws {
         self.configuration = configuration
+        self.scheduleVoice = scheduleVoice
+        self.speechState = speechState
         link = configuration.link
         bannedIDs = configuration.bannedIDs
         ringColors = configuration.ringColors
@@ -164,7 +225,8 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             self?.handleVoice(peer, type: type, message: message)
         }
         satellite.onAssistantLost = { [weak self] peer in
-            if self?.active?.assistant === peer { self?.cancelActive(reason: "home_assistant_disconnected", abortPipeline: false) }
+            guard let self, let turn = self.active, turn.assistant === peer else { return }
+            self.assistFailed(turn, reason: "home_assistant_disconnected")
         }
         return satellite
     }
@@ -235,7 +297,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
     func updateDotParameters(_ parameters: EchoMuseDotParameters, colors: EchoMuseRingColors) {
         let listeningChanged = ringColors.listening != colors.listening
         let volumeChanged = dotParameters.volumeLevel != parameters.volumeLevel
-        let configChanged = dotParameters != parameters
+        let configChanged = NSDictionary(dictionary: dotParameters.configuration) != NSDictionary(dictionary: parameters.configuration)
         ringColors = colors
         dotParameters = parameters
         for dot in dots.values {
@@ -265,7 +327,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             throw EchoMuseFailure("The Echo Dot must be connected and listening locally before importing a model.")
         }
         guard !data.isEmpty, data.count <= EchoMuseWakeModel.maxBytes,
-              modelUploads[id] == nil, active?.deviceID != id else {
+              modelUploads[id] == nil, active?.deviceID != id, dot.playback?.busy == false else {
             throw EchoMuseFailure("The model is too large or the Echo Dot is busy. Try again when it is idle.")
         }
         let upload = EchoMuseWakeUpload(control: dot.control)
@@ -278,7 +340,6 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         defer {
             timeout.cancel()
             modelUploads.removeValue(forKey: id)
-            changingModelIDs.remove(id)
             dot.control.sendJSON(["type": "shell_close"])
             upload.socket?.close()
         }
@@ -289,7 +350,6 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
                     throw EchoMuseFailure("The Echo Dot became unavailable or busy during the upload. Try again.")
                 }
                 previousModel = previous
-                changingModelIDs.insert(id)
                 dot.control.sendJSON(["type": "config", "owwModel": name])
             }
             guard !stopping, dots[id] === dot, dot.listenState == "local" else {
@@ -389,10 +449,12 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             }
             let previous = dot.audio
             dot.audio = socket
+            if previous !== socket { dot.playback = EchoMusePlayback(socket: socket) }
             if let previous, previous !== socket {
                 if active?.socket === previous { cancelActive(reason: "data_reconnected") }
                 previous.close()
             }
+            onAudioAvailability?(id, true)
             log(.info, "\(id) audio connection ready")
             onWakeUploadAvailability?(id, dot.supportsWakeModels && dot.listenState == "local")
             return
@@ -424,7 +486,14 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             sendVolume(to: dot)
             let source = String(describing: socket.address)
             let dotIP = EchoMuseConfiguration.localIPv4(source) ?? source
-            log(.info, "Echo Dot registered: \(id) · Dot IP \(dotIP)")
+            log(.info, "Echo Dot registered: \(id) · Dot IP \(dotIP) · \(EchoMuseDiagnostics.registration(message))")
+            let sent = EchoMuseDiagnostics.configurationSent(config, parameters: dotParameters, colors: ringColors)
+            log(.info, "\(id) settings sent to Dot: \(sent)")
+            let threshold = dotParameters.displayedEndOfSpeechThresholdDBFS
+            let suppression = dotParameters.noiseSuppression == true
+            let limit = dotParameters.speechDurationLimit
+            let silence = dotParameters.silenceDurationLimit
+            log(.info, "\(id) WyomingServer settings: silence_threshold_dbfs=\(threshold) noise_suppression=\(suppression) max_speech_seconds=\(limit) max_silence_ms=\(silence)")
             onRegistered?(DiscoveredEchoDot(id: id, address: dotIP), newlyApproved)
             return
         }
@@ -434,28 +503,68 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             let reported = message["state"] as? String
             dot.listenState = ["local", "stream", "degraded"].first { $0 == reported } ?? "unknown"
             onWakeUploadAvailability?(id, dot.supportsWakeModels && dot.listenState == "local" && dot.audio != nil)
+            let reason = EchoMuseDiagnostics.text(message["reason"]) ?? "unreported"
+            let detail = "listen_state=\(dot.listenState) reason=\(reason)"
             if dot.listenState == "local" {
-                log(.info, "\(id) wake word ready on the Echo Dot")
+                log(.info, "\(id) wake word ready on the Echo Dot (\(detail))")
             } else if dot.listenState == "degraded" {
-                log(.warning, "\(id) could not start local wake detection; check the wake model on the Dot")
+                log(.warning, "\(id) could not start local wake detection (\(detail))")
+            } else {
+                log(.info, "\(id) \(detail)")
             }
         case "oww_wake":
             guard let session = Self.sessionID(message), session != 0 else {
                 log(.info, "\(id) wake declined session=none reason=missing_or_invalid_session listen_state=\(dot.listenState)")
-                if active?.deviceID != id { dot.clearRing() }
+                if active?.deviceID != id { dot.restoreIdleRing() }
                 return
             }
             wake(id, dot: dot, session: session)
         case "listen_end":
-            if active?.deviceID == id, active?.session == Self.sessionID(message), let active {
+            if let session = Self.sessionID(message), let active, active.deviceID == id,
+               !active.usesBoundedCapture, active.session == session {
                 finishCapture(active, reason: "device_ended", notify: false)
             }
         case "mute_state":
-            if message["muted"] as? Bool == true, active?.deviceID == id { cancelActive(reason: "muted") }
+            guard let muted = message["muted"] as? Bool else { return }
+            dot.muted = muted
+            log(.info, "\(id) microphone \(muted ? "muted" : "unmuted")")
+            if muted, active?.deviceID == id { cancelActive(reason: "muted") }
+        case "button":
+            log(.info, "\(id) \(EchoMuseDiagnostics.button(message))")
+            guard Self.isActionTap(message) else { return }
+            do {
+                if try onScheduleStopRequested?(id) == true {
+                    log(.info, "\(id) ringing stopped by the action button")
+                    return
+                }
+            } catch {
+                log(.warning, "\(id) could not save the stop requested by the action button")
+                return
+            }
+            startActionButtonCapture(on: id, dot: dot, muted: message["muted"] as? Bool ?? dot.muted)
+        case "volume_state":
+            guard let level = message["level"] as? Int, (0...127).contains(level),
+                  dot.speakerLevel != level else { return }
+            dot.speakerLevel = level
+            log(.info, "\(id) speaker level \(level)/127")
         case "playback_stats":
-            log(.info, "\(id) reported playback complete")
+            let stats = message["stats"] as? [String: Any]
+            let fields: [(String, Int?)] = [
+                ("periods", message["periods"] as? Int),
+                ("underruns", message["underruns"] as? Int),
+                ("bytes_received", stats?["bytesRecv"] as? Int),
+                ("speaker_level", dot.speakerLevel),
+            ]
+            let details = fields.compactMap { key, value in value.map { "\(key)=\($0)" } }.joined(separator: " ")
+            log(.info, "\(id) reported playback complete" + (details.isEmpty ? "" : " " + details))
         default: break
         }
+    }
+
+    nonisolated static func isActionTap(_ message: [String: Any]) -> Bool {
+        guard message["clickType"] as? Int == 138, message["down"] as? Bool == false else { return false }
+        let held = message["heldMs"] as? Int ?? 0
+        return (0..<750).contains(held)
     }
 
     private func receivePendingRegistration(_ socket: EchoMuseSocket, opcode: EchoMuseSocket.Opcode, payload: Data) {
@@ -507,93 +616,303 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         guard dot.lastSession != session else { return }
         dot.lastSession = session
         defer { dot.earlyAudio.removeAll(); dot.earlySession = nil }
-        let satellite = satellites[id]
         let context = "\(id) session=\(session)"
-        guard active == nil, dotParameters.wakeWordEnabled, !changingModelIDs.contains(id),
-              dot.listenState == "local", let audio = dot.audio,
-              let assistant = satellite?.assistant else {
+        let speech = speechState.snapshot()
+        let language = speech.sttInstalled ? ScheduleLanguage(speech.language) : nil
+        guard active == nil, dotParameters.wakeWordEnabled, !dot.muted, modelUploads[id] == nil,
+              dot.listenState == "local", let audio = dot.audio, dot.playback?.busy == false,
+              language != nil || satellites[id]?.assistant != nil else {
             var reasons: [String] = []
-            if let active {
-                reasons.append("busy(active_dot=\(active.deviceID),active_session=\(active.session))")
-            }
-            if changingModelIDs.contains(id) { reasons.append("changing_wake_model") }
+            if let active { reasons.append("busy(active_dot=\(active.deviceID),active_session=\(active.sessionLabel))") }
+            if modelUploads[id] != nil { reasons.append("changing_wake_model") }
             if !dotParameters.wakeWordEnabled { reasons.append("wake_word_disabled") }
+            if dot.muted { reasons.append("muted") }
             if dot.listenState != "local" { reasons.append("listen_state=\(dot.listenState)") }
             if dot.audio == nil { reasons.append("dot_audio_unavailable") }
-            if let satellite {
-                if satellite.assistant == nil {
-                    reasons.append(satellite.hasAPIConnection ? "voice_not_subscribed" : "esphome_api_not_connected")
-                }
-            } else { reasons.append("satellite_unavailable") }
+            if dot.playback?.busy == true { reasons.append("dot_playback_busy") }
+            if language == nil && satellites[id]?.assistant == nil { reasons.append("assist_and_local_stt_unavailable") }
             dot.closeListen(session: session, reason: active == nil ? "busy_or_unavailable" : "busy")
             if let active, active.deviceID == id, !active.capturing {
                 let isReply = active.replyRingShown
-                dot.setRing(isReply ? ringColors.replying : ringColors.thinking, timeout: isReply ? 120 : 60)
+                dot.setRing(isReply ? ringColors.replying : ringColors.thinking)
             }
-            log(.info, "\(context) wake declined reasons=\(reasons.joined(separator: "; "))")
+            log(.info, "\(context) wake declined reasons=\(reasons.joined(separator: ", "))")
             return
         }
-        let turn = Turn(deviceID: id, session: session, socket: audio, assistant: assistant)
+        let turn = Turn(deviceID: id, session: session, socket: audio, languageID: speech.language,
+                        routingLanguage: language, parameters: dotParameters)
         active = turn
-        assistant.requestVoice(start: true)
+        startVoiceRouting(turn)
         guard active === turn else { return }
+        limitCapture(turn)
         dot.control.sendJSON(["type": "listen_ack", "session": session])
-        dot.setRing(ringColors.listening, listening: true, timeout: 30)
-        log(.info, "\(context) wake accepted; starting Home Assistant Assist over ESPHome")
+        dot.setRing(ringColors.listening, listening: true)
+        log(.info, "\(context) wake accepted (\(language == nil ? "direct Assist" : "local voice routing"))")
         if dot.earlySession == session, dot.earlySince.duration(to: .now) < .seconds(3) {
             for pcm in dot.earlyAudio { feed(pcm, to: turn) }
         }
-        turn.deadline = Task { [weak self, weak turn] in
-            try? await Task.sleep(for: .seconds(12))
-            guard !Task.isCancelled, let self, let turn, self.active === turn, !turn.audioAccepted else { return }
-            self.log(.warning, "\(context) Home Assistant did not acknowledge the turn")
-            self.cancelActive(reason: "timeout")
+    }
+
+    private func startActionButtonCapture(on id: String, dot: Dot, muted: Bool) {
+        let speech = speechState.snapshot()
+        let language = speech.sttInstalled ? ScheduleLanguage(speech.language) : nil
+        let unavailable: String?
+        if muted { unavailable = "muted" }
+        else if active != nil || modelUploads[id] != nil || dot.playback?.busy == true { unavailable = "busy" }
+        else if dot.audio == nil { unavailable = "audio_unavailable" }
+        else if language == nil && satellites[id]?.assistant == nil { unavailable = "assist_and_local_stt_unavailable" }
+        else { unavailable = nil }
+        if let unavailable {
+            log(.info, "\(id) action button listening declined reason=\(unavailable)")
+            return
+        }
+        guard let audio = dot.audio else { return }
+        let turn = Turn(deviceID: id, session: nil, socket: audio, languageID: speech.language,
+                        routingLanguage: language, parameters: dotParameters)
+        active = turn
+        startVoiceRouting(turn)
+        guard active === turn else { return }
+        openBoundedCapture(turn, on: dot)
+        log(.info, "\(id) listening after action button")
+    }
+
+    private func openBoundedCapture(_ turn: Turn, on dot: Dot) {
+        limitCapture(turn)
+        dot.control.sendJSON(["type": "mic_start", "lock_mic": true])
+        dot.setRing(ringColors.listening, listening: true)
+    }
+
+    private func limitCapture(_ turn: Turn) {
+        let seconds = turn.maximumCaptureSeconds
+        turn.captureDeadline = Task { [weak self, weak turn] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, let turn, self.active === turn, turn.capturing else { return }
+            if turn.usesBoundedCapture && turn.audioBytes == 0 {
+                self.cancelActive(reason: "\(turn.boundedCaptureLabel)_silence")
+            } else {
+                self.finishCapture(turn, reason: "maximum_speech_duration")
+            }
+        }
+    }
+
+    private func openFollowUp(after turn: Turn) -> Bool {
+        guard active === turn, turn.followUpDepth < 2,
+              let language = turn.routingLanguage, let dot = dots[turn.deviceID],
+              !dot.muted, turn.session == nil || dot.listenState == "local", dot.audio === turn.socket,
+              scheduleVoice.awaitingAnswer(on: turn.deviceID, language: language) else { return false }
+        let answer = Turn(deviceID: turn.deviceID, session: turn.session, socket: turn.socket,
+                          languageID: turn.languageID, routingLanguage: language,
+                          parameters: dotParameters, followUpDepth: turn.followUpDepth + 1)
+        complete(turn, continuingWith: answer)
+        startLocalRouting(answer, language: language)
+        openBoundedCapture(answer, on: dot)
+        log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) listening for local clarification")
+        return true
+    }
+
+    private func startVoiceRouting(_ turn: Turn) {
+        if let language = turn.routingLanguage {
+            startLocalRouting(turn, language: language)
+            if let assistant = satellites[turn.deviceID]?.assistant {
+                openAssist(turn, with: assistant)
+            }
+        } else {
+            startAssist(turn)
+        }
+    }
+
+    private func startLocalRouting(_ turn: Turn, language: ScheduleLanguage) {
+        turn.routing = Task { [weak self, weak turn] in
+            guard let self, let turn else { return }
+            do {
+                let format = AudioFormat(rate: 16000, width: 2, channels: 1)
+                let session = try await AppleSpeechToTextEngine().beginTranscription(language: turn.languageID, format: format)
+                let text = try await withTaskCancellationHandler {
+                    for await chunk in turn.capture {
+                        try Task.checkCancellation()
+                        try await session.appendAudio(chunk)
+                    }
+                    try Task.checkCancellation()
+                    return try await session.finish()
+                } onCancel: {
+                    Task { await session.cancel() }
+                }
+                guard !Task.isCancelled, self.active === turn else { return }
+                if let reply = self.scheduleVoice.reply(to: text, on: turn.deviceID, language: language,
+                                                        languageID: turn.languageID, isFollowUp: turn.isFollowUp) {
+                    self.respondLocally(reply, to: turn, allowFollowUp: true)
+                } else if turn.isFollowUp {
+                    if self.scheduleVoice.awaitingAnswer(on: turn.deviceID, language: language) {
+                        self.respondLocally(ScheduleWords(language).unclearFollowUp, to: turn)
+                    } else {
+                        self.complete(turn)
+                    }
+                } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          self.satellites[turn.deviceID]?.assistant == nil {
+                    self.respondLocally(ScheduleWords(language).noTranscription, to: turn)
+                } else {
+                    self.startAssist(turn)
+                }
+            } catch {
+                guard !Task.isCancelled, self.active === turn else { return }
+                self.log(.warning, "\(turn.deviceID) local transcription failed")
+                self.startAssist(turn)
+            }
+        }
+    }
+
+    private func startAssist(_ turn: Turn) {
+        guard active === turn else { return }
+        if turn.isFollowUp {
+            cancelActive(reason: "follow_up_transcription_unavailable")
+            return
+        }
+        turn.captureInput.finish()
+        turn.routing?.cancel()
+        turn.routing = nil
+        if let assistant = turn.assistant {
+            setReplyDeadline(for: turn, seconds: turn.audioAccepted ? 60 : 12)
+            if turn.audioAccepted { flushAssistAudio(turn, to: assistant) }
+            return
+        }
+        guard let assistant = satellites[turn.deviceID]?.assistant else {
+            if let language = turn.routingLanguage {
+                finishCapture(turn, reason: "assist_unavailable")
+                respondLocally(ScheduleWords(language).assistUnavailable, to: turn)
+            } else {
+                cancelActive(reason: "assist_unavailable", abortPipeline: false)
+            }
+            return
+        }
+        setReplyDeadline(for: turn, seconds: 12)
+        openAssist(turn, with: assistant)
+    }
+
+    private func openAssist(_ turn: Turn, with assistant: ESPHomeConnection) {
+        turn.assistant = assistant
+        assistant.requestVoice(start: true)
+    }
+
+    private func assistFailed(_ turn: Turn, reason: String) {
+        if turn.routing != nil {
+            turn.assistant = nil
+            turn.audioAccepted = false
+        } else {
+            cancelActive(reason: reason, abortPipeline: false)
+        }
+    }
+
+    private func respondLocally(_ text: String, to turn: Turn, allowFollowUp: Bool = false) {
+        guard active === turn else { return }
+        turn.deadline?.cancel()
+        turn.pendingCapture.removeAll()
+        let assistant = turn.assistant
+        turn.assistant = nil
+        if let assistant {
+            assistant.requestVoice(start: false)
+            log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) Assist cancelled before sending audio (local command)")
+        }
+        turn.work = Task { [weak self, weak turn] in
+            guard let self, let turn, let playback = self.dots[turn.deviceID]?.playback else { return }
+            do {
+                let speech = try await EchoMusePlayback.speech(text, state: self.speechState, language: turn.languageID)
+                guard self.active === turn else { return }
+                let played = try await playback.play(EchoMusePlayback.chunks(speech)) {
+                    self.showReplyRing(for: turn)
+                }
+                if played, allowFollowUp, self.openFollowUp(after: turn) { return }
+            } catch {
+                if !Task.isCancelled { self.log(.warning, "\(turn.deviceID) could not play the local voice response") }
+            }
+            self.complete(turn)
         }
     }
 
     private func receivedAudio(_ message: Data, from id: String, dot: Dot) {
-        guard message.count > 7, message.count <= 5127, (message.count - 7).isMultiple(of: 2),
-              message.first == 0x07 else { return }
-        let session = message.dropFirst().prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-        let pcm = Data(message.dropFirst(7))
-        if let active, active.deviceID == id, active.session == session { feed(pcm, to: active); return }
-        guard dot.lastSession != session else { return }
-        if dot.earlySession != session || dot.earlySince.duration(to: .now) >= .seconds(3) {
-            dot.earlySession = session
-            dot.earlyAudio.removeAll()
-            dot.earlySince = .now
+        guard let frame = EchoMuseCaptureFrame(message) else { return }
+        switch frame {
+        case .wake(let session, let pcm):
+            if let active, active.deviceID == id, !active.usesBoundedCapture, active.session == session {
+                feed(pcm, to: active)
+                return
+            }
+            guard dot.lastSession != session else { return }
+            if dot.earlySession != session || dot.earlySince.duration(to: .now) >= .seconds(3) {
+                dot.earlySession = session
+                dot.earlyAudio.removeAll()
+                dot.earlySince = .now
+            }
+            if dot.earlyAudio.count < 24 { dot.earlyAudio.append(pcm) }
+        case .bounded(let pcm):
+            guard let active, active.deviceID == id, active.usesBoundedCapture else { return }
+            feed(pcm, to: active)
+        case .speechEnded:
+            guard let active, active.deviceID == id, active.usesBoundedCapture else { return }
+            finishCapture(active, reason: "\(active.boundedCaptureLabel)_end_of_speech")
+        case .noSpeech:
+            guard let active, active.deviceID == id, active.usesBoundedCapture, active.capturing else { return }
+            cancelActive(reason: "\(active.boundedCaptureLabel)_silence")
         }
-        if dot.earlyAudio.count < 24 { dot.earlyAudio.append(pcm) }
     }
 
     private func feed(_ pcm: Data, to turn: Turn) {
         guard turn.capturing, active === turn else { return }
-        if turn.audioBytes == 0 { log(.info, "\(turn.deviceID) session=\(turn.session) microphone audio received (16 kHz mono PCM)") }
-        turn.audioBytes += pcm.count
-        if turn.audioAccepted {
-            turn.assistant.sendAudio(pcm)
-        } else if turn.pendingCapture.count < 160 {
-            turn.pendingCapture.append(pcm)
+        let limit = turn.maximumCaptureSeconds * EchoMuseAssistReplay.bytesPerSecond
+        let remaining = limit - turn.audioBytes
+        let input = pcm.count <= remaining ? pcm : Data(pcm.prefix(remaining))
+        if turn.audioBytes == 0 { log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) microphone audio received (16 kHz mono PCM)") }
+        turn.audioBytes += input.count
+        let output = turn.noiseSuppressor?.process(input) ?? input
+        if turn.routing == nil, turn.audioAccepted, let assistant = turn.assistant {
+            assistant.sendAudio(output)
         } else {
-            log(.warning, "\(turn.deviceID) microphone buffer filled before Home Assistant could read it")
-            cancelActive(reason: "audio_buffer_full")
+            if !turn.isFollowUp { turn.pendingCapture.append(output) }
+            if turn.routing != nil { turn.captureInput.yield(output) }
+        }
+        let seconds = Double(input.count) / Double(EchoMuseAssistReplay.bytesPerSecond)
+        let rawLevel = Self.rms(input)
+        let level = turn.noiseSuppressor == nil ? rawLevel : Self.rms(output)
+        turn.microphoneEnergy += rawLevel * rawLevel * Double(input.count)
+        turn.filteredMicrophoneEnergy += level * level * Double(input.count)
+        turn.loudestFrameRMS = max(turn.loudestFrameRMS, rawLevel)
+        if turn.audioBytes == limit {
+            finishCapture(turn, reason: "maximum_speech_duration")
             return
         }
-        let seconds = Double(pcm.count) / 32000
-        let level = Self.rms(pcm)
-        turn.microphoneEnergy += level * level * Double(pcm.count)
-        turn.loudestFrameRMS = max(turn.loudestFrameRMS, level)
-        // Simple fallback when Assist does not produce an end-of-speech event.
-        if level >= 0.006 {
-            turn.speechSeconds += seconds
-            turn.silenceSeconds = 0
-        } else {
-            turn.silenceSeconds += seconds
+        if turn.usesBoundedCapture {
+            watchBoundedCaptureEnd(turn)
+            return
         }
-        if (turn.speechSeconds >= 0.16 && turn.silenceSeconds >= 1.2)
-            || (turn.speechSeconds < 0.16 && turn.silenceSeconds >= 5)
-            || turn.audioBytes >= 25 * 32000 {
+        // Local routing must decide when the user has stopped before Assist sees any audio.
+        if level >= turn.endOfSpeechThresholdRMS {
+            turn.speechSeconds += seconds
+            turn.silenceBytes = 0
+        } else {
+            turn.silenceBytes += input.count
+        }
+        if turn.speechSeconds >= 0.16 {
+            if turn.silenceBytes >= turn.maximumSilenceBytes {
+                turn.confirmedTrailingSilenceBytes = turn.silenceBytes
+                finishCapture(turn, reason: "end_of_speech")
+            }
+        } else if turn.silenceBytes >= 5 * EchoMuseAssistReplay.bytesPerSecond {
             finishCapture(turn, reason: "end_of_speech")
+        }
+    }
+
+    private func watchBoundedCaptureEnd(_ turn: Turn) {
+        turn.lastBoundedAudio = .now
+        guard turn.boundedCaptureEnd == nil else { return }
+        // Some Dots stop sending gated PCM without sending the end-of-speech frame.
+        turn.boundedCaptureEnd = Task { [weak self, weak turn] in
+            while !Task.isCancelled, let lastAudio = turn?.lastBoundedAudio {
+                try? await Task.sleep(until: lastAudio.advanced(by: .milliseconds(1400)), clock: .continuous)
+                guard !Task.isCancelled, let self, let turn, self.active === turn, turn.capturing else { return }
+                if turn.lastBoundedAudio == lastAudio {
+                    self.finishCapture(turn, reason: "\(turn.boundedCaptureLabel)_audio_idle")
+                    return
+                }
+            }
         }
     }
 
@@ -609,6 +928,11 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         }
     }
 
+    private static func elapsedSeconds(since start: ContinuousClock.Instant) -> Double {
+        let elapsed = start.duration(to: .now).components
+        return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    }
+
     private static func decibelsFS(_ rms: Double) -> String {
         rms > 0 ? String(format: "%.1f", 20 * log10(rms)) : "-inf"
     }
@@ -616,17 +940,35 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
     private func finishCapture(_ turn: Turn, reason: String, notify: Bool = true) {
         guard active === turn, turn.capturing else { return }
         turn.capturing = false
+        onTurnPhase?(turn.deviceID, .processing)
+        turn.captureDeadline?.cancel()
+        turn.boundedCaptureEnd?.cancel()
         if let dot = dots[turn.deviceID] {
             if notify {
-                dot.control.sendJSON(["type": "listen_close", "session": turn.session, "reason": reason])
+                dot.stopCapture(session: turn.session, bounded: turn.usesBoundedCapture, reason: reason)
             }
-            dot.setRing(ringColors.thinking, timeout: 60)
+            dot.setRing(ringColors.thinking)
         }
-        if turn.audioAccepted { turn.assistant.sendAudio(end: true) }
+        turn.captureInput.finish()
+        if turn.routing != nil {
+            turn.deadline?.cancel()
+            turn.deadline = Task { [weak self, weak turn] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, let self, let turn else { return }
+                self.log(.warning, "\(turn.deviceID) local transcription timed out")
+                self.startAssist(turn)
+            }
+        } else if turn.audioAccepted, turn.replay == nil {
+            turn.assistant?.sendAudio(end: true)
+        }
         let duration = LogStore.seconds(Double(turn.audioBytes) / 32000)
         let meanRMS = turn.audioBytes > 0 ? (turn.microphoneEnergy / Double(turn.audioBytes)).squareRoot() : 0
-        let levels = "mic_rms_dbfs=\(Self.decibelsFS(meanRMS)) mic_loudest_frame_dbfs=\(Self.decibelsFS(turn.loudestFrameRMS))"
-        log(.info, "\(turn.deviceID) session=\(turn.session) capture ended (\(reason), \(duration), \(turn.audioBytes) bytes received) \(levels)")
+        var levels = "mic_rms_dbfs=\(Self.decibelsFS(meanRMS)) mic_loudest_frame_dbfs=\(Self.decibelsFS(turn.loudestFrameRMS))"
+        if turn.noiseSuppressor != nil, turn.audioBytes > 0 {
+            let filtered = (turn.filteredMicrophoneEnergy / Double(turn.audioBytes)).squareRoot()
+            levels += " filtered_rms_dbfs=\(Self.decibelsFS(filtered))"
+        }
+        log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) capture ended (\(reason), \(duration), \(turn.audioBytes) bytes received) \(levels)")
     }
 
     private func handleVoice(_ peer: ESPHomeConnection, type: ESPHomeConnection.Message, message: ESPHomeProtobuf) {
@@ -636,21 +978,27 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             guard !turn.audioAccepted else { return }
             guard message.number(1) == 0, message.number(2) == 0 else {
                 log(.warning, "\(turn.deviceID) Home Assistant rejected the ESPHome voice run")
-                cancelActive(reason: "assist_rejected", abortPipeline: false)
+                assistFailed(turn, reason: "assist_rejected")
                 return
             }
             turn.audioAccepted = true
-            log(.info, "\(turn.deviceID) session=\(turn.session) Home Assistant accepted API audio")
-            let pending = turn.pendingCapture
-            turn.pendingCapture.removeAll()
-            for pcm in pending where active === turn { peer.sendAudio(pcm) }
-            if active === turn, !turn.capturing { peer.sendAudio(end: true) }
-            if active === turn { setReplyDeadline(for: turn, seconds: 60) }
+            log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) Home Assistant accepted API audio")
+            guard turn.routing == nil else { return }
+            setReplyDeadline(for: turn, seconds: 60)
+            flushAssistAudio(turn, to: peer)
         case .voiceEvent:
-            switch message.number(1) {
+            let event = message.number(1)
+            if turn.routing != nil {
+                if event == 3 { // STT started; Home Assistant now reports the satellite as listening.
+                    log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) Assist listening while audio stays local")
+                }
+                if event == 0 || event == 2 { assistFailed(turn, reason: "assist_ended_during_local_routing") }
+                return
+            }
+            switch event {
             case 0: // Error.
                 let code = message.assistErrorCode ?? "unavailable"
-                log(.warning, "\(turn.deviceID) session=\(turn.session) Home Assistant Assist reported an error code=\(code)")
+                log(.warning, "\(turn.deviceID) session=\(turn.sessionLabel) Home Assistant Assist reported an error code=\(code)")
                 cancelActive(reason: "assist_error", abortPipeline: false)
             case 2: // Run ended. The TTS stream can still be playing or about to start.
                 finishCapture(turn, reason: "assist_end_of_speech")
@@ -658,16 +1006,54 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
                     log(.info, "\(turn.deviceID) Assist completed without a spoken reply")
                     complete(turn)
                 } else if !turn.receivingReply { setReplyDeadline(for: turn, seconds: 10) }
-            case 4, 12: finishCapture(turn, reason: "assist_end_of_speech")
+            case 4, 12:
+                if let replay = turn.replay {
+                    replay.cancel()
+                    turn.replay = nil
+                    peer.sendAudio(end: true)
+                }
+                finishCapture(turn, reason: "assist_end_of_speech")
             case 8: turn.expectsReply = true // TTS generated.
             case 98: startReply(turn)
             case 99: finishReply(turn)
             default: break
             }
         case .voiceAudio:
+            guard turn.routing == nil else { return }
             if let pcm = message.bytes(1), !pcm.isEmpty { receiveReply(pcm, for: turn) }
             if message.number(2) != 0 { finishReply(turn) }
         default: break
+        }
+    }
+
+    private func flushAssistAudio(_ turn: Turn, to peer: ESPHomeConnection) {
+        let pending = turn.pendingCapture
+        turn.pendingCapture.removeAll()
+        if turn.routingLanguage != nil, !turn.capturing {
+            let replay = EchoMuseAssistReplay(pending, trailingSilenceBytes: turn.confirmedTrailingSilenceBytes)
+            turn.replay = Task { [weak self, weak turn] in
+                guard let self, let turn else { return }
+                defer { turn.replay = nil }
+                let started = ContinuousClock.now
+                var next = started
+                for pcm in replay.chunks {
+                    try? await Task.sleep(until: next, clock: .continuous)
+                    guard !Task.isCancelled, self.active === turn else { return }
+                    peer.sendAudio(pcm)
+                    next = .now.advanced(by: EchoMuseAssistReplay.delay(afterBytes: pcm.count))
+                }
+                if self.active === turn, !Task.isCancelled {
+                    peer.sendAudio(end: true)
+                    let elapsed = LogStore.seconds(Self.elapsedSeconds(since: started))
+                    let audio = LogStore.seconds(replay.duration)
+                    let trimmed = LogStore.seconds(replay.trimmedDuration)
+                    self.log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) Assist audio replayed (\(audio) audio in \(elapsed), \(trimmed) trailing silence removed)")
+                    if !turn.receivingReply { self.setReplyDeadline(for: turn, seconds: 60) }
+                }
+            }
+        } else {
+            for pcm in pending where active === turn { peer.sendAudio(pcm) }
+            if active === turn, !turn.capturing { peer.sendAudio(end: true) }
         }
     }
 
@@ -734,67 +1120,76 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
     }
 
     private func play(for turn: Turn) async throws {
-        let frameSize = 4096
-        let frameDuration = Double(frameSize) / 96000
-        var pending = Data()
-        var index = 0
-        var started: ContinuousClock.Instant?
-        for await pcm in turn.reply {
-            try Task.checkCancellation()
-            pending.append(pcm)
-            var offset = 0
-            while pending.count - offset >= frameSize {
-                if started == nil {
-                    started = .now
-                    log(.info, "\(turn.deviceID) session=\(turn.session) forwarding Home Assistant TTS to the Echo Dot")
-                }
-                if let started, index >= 25 {
-                    try await Task.sleep(until: started.advanced(by: .seconds(Double(index - 24) * frameDuration)), clock: .continuous)
-                }
-                var frame = Data([0x02])
-                frame.append(pending[offset..<(offset + frameSize)])
-                turn.playbackOpen = true
-                showReplyRing(for: turn)
-                try await turn.socket.sendBinary(frame)
-                index += 1
-                offset += frameSize
-            }
-            pending = Data(pending.dropFirst(offset))
-        }
-        try Task.checkCancellation()
-        if !pending.isEmpty {
-            var frame = Data([0x02])
-            frame.append(pending)
-            frame.append(Data(count: frameSize - pending.count))
-            turn.playbackOpen = true
+        guard let playback = dots[turn.deviceID]?.playback else { throw CancellationError() }
+        let played = try await playback.play(turn.reply) {
             showReplyRing(for: turn)
-            try await turn.socket.sendBinary(frame)
-            index += 1
+            log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) forwarding Home Assistant TTS to the Echo Dot")
         }
-        guard index > 0 else {
+        guard active === turn else { return }
+        turn.assistant?.playbackFinished(success: played)
+        if played {
+            let peak = Self.decibelsFS(turn.replyPeak)
+            let ring = String(format: "#%06X", ringColors.replying)
+            log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) reply audio sent (\(LogStore.seconds(Double(turn.replyBytes) / 96000))) pcm_peak_dbfs=\(peak) reply_ring=\(ring)")
+            if turn.replyPeak == 0 { log(.warning, "\(turn.deviceID) Home Assistant reply PCM contained only silence") }
+        } else {
             log(.warning, "\(turn.deviceID) Home Assistant returned no playable TTS")
-            turn.assistant.playbackFinished(success: false)
-            return
         }
-        turn.playbackOpen = false
-        try await turn.socket.sendBinary(Data([0x03]))
-        log(.info, "\(turn.deviceID) session=\(turn.session) reply audio sent (\(LogStore.seconds(Double(turn.replyBytes) / 96000)))")
-        let drained = (started ?? .now).advanced(by: .seconds(Double(index) * frameDuration + 1))
-        try await Task.sleep(until: max(drained, .now.advanced(by: .seconds(1))), clock: .continuous)
-        if active === turn { turn.assistant.playbackFinished(success: true) }
+    }
+
+    var scheduleReadyDots: Set<String> {
+        Set(dots.keys.filter { readyForSchedule($0) })
+    }
+
+    private func readyForSchedule(_ id: String) -> Bool {
+        !stopping && active?.deviceID != id && modelUploads[id] == nil && dots[id]?.playback?.busy == false
+    }
+
+    func setScheduleRinging(_ ringing: Bool, on id: String) {
+        guard let dot = dots[id], dot.scheduleRinging != ringing else { return }
+        dot.scheduleRinging = ringing
+        if active?.deviceID != id { dot.restoreIdleRing() }
+    }
+
+    func playSchedule(_ item: Schedule, announce: Bool) async -> Bool {
+        guard readyForSchedule(item.dotID), let playback = dots[item.dotID]?.playback else { return false }
+        do {
+            let played = try await playback.play(EchoMusePlayback.chunks(EchoMusePlayback.chime), leadFrames: 5)
+            guard played, announce, readyForSchedule(item.dotID), dots[item.dotID]?.playback === playback else { return played }
+            let configured = speechState.snapshot().language
+            let languageID = item.language ?? configured
+            guard let language = ScheduleLanguage(languageID) else { return played }
+            let words = ScheduleWords(language).ring(item)
+            do {
+                let speech = try await EchoMusePlayback.speech(words, state: speechState, language: languageID)
+                guard readyForSchedule(item.dotID), dots[item.dotID]?.playback === playback else { return played }
+                _ = try await playback.play(EchoMusePlayback.chunks(speech), leadFrames: 5)
+            } catch {
+                if !Task.isCancelled { log(.warning, "\(item.dotID) schedule announcement unavailable") }
+            }
+            return played
+        } catch {
+            if !Task.isCancelled { log(.warning, "\(item.dotID) schedule chime could not be played") }
+            return false
+        }
     }
 
     private func showReplyRing(for turn: Turn) {
         guard active === turn, !turn.replyRingShown else { return }
         turn.replyRingShown = true
-        dots[turn.deviceID]?.setRing(ringColors.replying, timeout: 120)
+        onTurnPhase?(turn.deviceID, .replying)
+        dots[turn.deviceID]?.setRing(ringColors.replying)
     }
 
-    private func complete(_ turn: Turn) {
+    private func complete(_ turn: Turn, continuingWith next: Turn? = nil) {
         guard active === turn else { return }
         turn.deadline?.cancel()
-        dots[turn.deviceID]?.clearRing()
-        active = nil
+        turn.captureDeadline?.cancel()
+        turn.boundedCaptureEnd?.cancel()
+        turn.replay?.cancel()
+        turn.routing?.cancel()
+        if next == nil { dots[turn.deviceID]?.restoreIdleRing() }
+        active = next
     }
 
     private func cancelActive(reason: String, abortPipeline: Bool = true) {
@@ -802,15 +1197,21 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         // Clear state first: a failed write can synchronously close the ESPHome peer.
         active = nil
         if let dot = dots[turn.deviceID] {
-            if turn.capturing { dot.closeListen(session: turn.session, reason: reason) }
-            else { dot.clearRing() }
+            if turn.capturing {
+                dot.stopCapture(session: turn.session, bounded: turn.usesBoundedCapture, reason: reason)
+            }
+            dot.restoreIdleRing()
         }
-        log(.info, "\(turn.deviceID) session=\(turn.session) turn cancelled reason=\(reason)")
+        log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) turn cancelled reason=\(reason)")
         turn.work?.cancel()
-        if turn.playbackOpen { turn.socket.endPlayback() }
+        turn.replay?.cancel()
+        turn.routing?.cancel()
+        turn.captureDeadline?.cancel()
+        turn.boundedCaptureEnd?.cancel()
+        turn.captureInput.finish()
         turn.deadline?.cancel()
         turn.replyInput.finish()
-        if abortPipeline { turn.assistant.requestVoice(start: false) }
+        if abortPipeline { turn.assistant?.requestVoice(start: false) }
     }
 
     private func disconnected(_ socket: EchoMuseSocket) {
@@ -824,6 +1225,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             if active?.deviceID == id { cancelActive(reason: "echo_disconnected") }
             dots.removeValue(forKey: id)
             onWakeUploadAvailability?(id, false)
+            onAudioAvailability?(id, false)
             dot.control.close()
             dot.audio?.close()
             log(.info, "\(id) disconnected")

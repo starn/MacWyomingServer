@@ -105,6 +105,15 @@ final class LogStore {
             info("Transcription started: \(language), \(format)", verbosity: verbosity)
         case .audioReceived(let duration, let format):
             info("Audio received: \(Self.seconds(duration)) (\(format))", verbosity: verbosity)
+        case .audioLevel(let peak, let rms):
+            guard verbosity == .verbose else { return }
+            var message = "Audio level received: peak \(Self.decibels(peak)), RMS \(Self.decibels(rms))"
+            if peak <= -60 {
+                message += " — almost silent: the audio received contains no speech"
+            } else if peak >= -0.5 {
+                message += " — clipped"
+            }
+            info(message, verbosity: verbosity)
         case .transcriptSent(let text, let processing):
             let content = Self.content(text, verbosity: verbosity)
             info("Text sent: \(content) (recognized in \(Self.seconds(processing)))", verbosity: verbosity)
@@ -140,6 +149,11 @@ final class LogStore {
 
     static func seconds(_ value: TimeInterval) -> String {
         value.formatted(.number.precision(.fractionLength(1))) + " s"
+    }
+
+    static func decibels(_ value: Double) -> String {
+        guard value > AudioMeter.silenceFloorDBFS else { return "-∞ dBFS (digital silence)" }
+        return value.formatted(.number.precision(.fractionLength(1))) + " dBFS"
     }
 
     /// Spoken content in verbose mode, otherwise only its length.

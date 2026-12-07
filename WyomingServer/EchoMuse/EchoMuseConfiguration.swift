@@ -10,12 +10,20 @@ struct EchoMuseFailure: LocalizedError {
 }
 
 struct EchoMuseRingColors: Codable, Equatable {
+    static let alarm = 0xFFFFFF
+
     var listening = 0x00C880
     var thinking = 0xFFA555
     var replying = 0x59A9FF
 
     static func rgb(_ color: Int) -> [Int] {
         [color >> 16 & 255, color >> 8 & 255, color & 255]
+    }
+
+    static func frameMessage(_ color: Int, listening: Bool = false) -> [String: Any] {
+        let channels = rgb(color)
+        let leds = (0..<12).map { ["id": $0, "r": channels[0], "g": channels[1], "b": channels[2]] }
+        return ["type": "leds", "leds": leds, "listening": listening]
     }
 
     static func animation(_ color: Int, listening: Bool = false, timeout: Int) -> [String: Any] {
@@ -30,6 +38,41 @@ struct EchoMuseDotParameters: Codable, Equatable {
     var volume: Int?
     var micGainDB: Int?
     var echoCancellation: Bool?
+    /// A WyomingServer-only setting. Missing in older saved configurations.
+    var endOfSpeechThresholdDBFS: Int?
+    var noiseSuppression: Bool?
+    var maximumSpeechSeconds: Int?
+    var maximumSilenceMilliseconds: Int?
+
+    static let maximumSpeechRange = 5...25
+
+    var speechDurationLimit: Int {
+        let range = Self.maximumSpeechRange
+        return min(max(maximumSpeechSeconds ?? range.upperBound, range.lowerBound), range.upperBound)
+    }
+
+    static let maximumSilenceRange = 400...2500
+    static let defaultSilenceMilliseconds = 1200
+
+    var silenceDurationLimit: Int {
+        let range = Self.maximumSilenceRange
+        return min(max(maximumSilenceMilliseconds ?? Self.defaultSilenceMilliseconds, range.lowerBound), range.upperBound)
+    }
+
+    static let endOfSpeechThresholdRange = -60 ... -24
+    static let defaultEndOfSpeechThresholdRMS = 0.006
+    static let defaultEndOfSpeechThresholdDBFS = Int((20 * log10(defaultEndOfSpeechThresholdRMS)).rounded())
+
+    var displayedEndOfSpeechThresholdDBFS: Int {
+        let range = Self.endOfSpeechThresholdRange
+        return min(max(endOfSpeechThresholdDBFS ?? Self.defaultEndOfSpeechThresholdDBFS,
+                       range.lowerBound), range.upperBound)
+    }
+
+    var endOfSpeechThresholdRMS: Double {
+        guard endOfSpeechThresholdDBFS != nil else { return Self.defaultEndOfSpeechThresholdRMS }
+        return pow(10, Double(displayedEndOfSpeechThresholdDBFS) / 20)
+    }
 
     var configuration: [String: Any] {
         var message: [String: Any] = ["type": "config", "wakeWordEnabled": wakeWordEnabled]

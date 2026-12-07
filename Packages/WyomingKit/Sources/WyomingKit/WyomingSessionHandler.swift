@@ -16,6 +16,44 @@ public struct SessionLimits: Sendable, Equatable {
     }
 }
 
+/// Level meter for 16-bit little-endian PCM: peak and RMS, in dBFS.
+public struct AudioMeter: Sendable, Equatable {
+    /// Level reported for digital silence (no non-zero sample).
+    public static let silenceFloorDBFS = -120.0
+
+    public private(set) var sampleCount = 0
+    private var peak = 0
+    private var sumOfSquares = 0.0
+
+    public init() {}
+
+    /// Adds 16-bit little-endian samples; a trailing odd byte is ignored.
+    public mutating func append(_ pcm: Data) {
+        pcm.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            var i = 0
+            while i + 1 < raw.count {
+                let sample = Int(Int16(bitPattern: UInt16(raw[i]) | UInt16(raw[i + 1]) << 8))
+                peak = max(peak, abs(sample))
+                sumOfSquares += Double(sample * sample)
+                i += 2
+            }
+            sampleCount += raw.count / 2
+        }
+    }
+
+    public var peakDBFS: Double { Self.dbfs(Double(peak)) }
+
+    public var rmsDBFS: Double {
+        guard sampleCount > 0 else { return Self.silenceFloorDBFS }
+        return Self.dbfs((sumOfSquares / Double(sampleCount)).squareRoot())
+    }
+
+    private static func dbfs(_ amplitude: Double) -> Double {
+        guard amplitude > 0 else { return silenceFloorDBFS }
+        return max(20 * log10(amplitude / 32768), silenceFloorDBFS)
+    }
+}
+
 /// Item received from a connection: a decoded event or a protocol error.
 public enum InboundItem: Sendable {
     case event(WyomingEvent)
@@ -46,6 +84,7 @@ public actor WyomingSessionHandler {
     private let send: Sender
     private let logger: WyomingLogger?
     private var sttState: STTState = .idle
+    private var audioMeter = AudioMeter()
     private var isClosed = false
 
     public init(
@@ -176,6 +215,7 @@ public actor WyomingSessionHandler {
         do {
             let session = try await stt.beginTranscription(language: description.language, format: format)
             sttState = .streaming(session: session, format: format, language: transcriptLanguage, receivedBytes: 0, remainder: Data())
+            audioMeter = AudioMeter()
             logger?(.transcriptionStarted(language: description.language, format: format))
         } catch {
             sttState = .rejected
@@ -213,6 +253,7 @@ public actor WyomingSessionHandler {
         let rest = Data(pending.suffix(from: pending.startIndex + usable))
         sttState = .streaming(session: session, format: format, language: language, receivedBytes: total, remainder: rest)
         guard !aligned.isEmpty else { return }
+        if format.width == 2 { audioMeter.append(Data(aligned)) }
         do {
             try await session.appendAudio(Data(aligned))
         } catch {
@@ -227,6 +268,9 @@ public actor WyomingSessionHandler {
         case .streaming(let session, let format, let language, let received, _):
             sttState = .idle
             logger?(.audioReceived(duration: Double(received) / Double(format.bytesPerSecond), format: format))
+            if audioMeter.sampleCount > 0 {
+                logger?(.audioLevel(peakDBFS: audioMeter.peakDBFS, rmsDBFS: audioMeter.rmsDBFS))
+            }
             let started = Date()
             do {
                 let text = try await session.finish().trimmingCharacters(in: .whitespacesAndNewlines)

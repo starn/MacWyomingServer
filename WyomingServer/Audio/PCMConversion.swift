@@ -4,6 +4,17 @@ import WyomingKit
 
 /// Conversions between raw Wyoming PCM and `AVAudioPCMBuffer`.
 enum PCM {
+    static func peakInt16(_ data: Data) -> Double {
+        data.withUnsafeBytes { bytes in
+            var peak = 0
+            for index in stride(from: 0, to: bytes.count - 1, by: 2) {
+                let sample = Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index, as: Int16.self))
+                peak = max(peak, abs(Int(sample)))
+            }
+            return Double(peak) / 32768
+        }
+    }
+
     /// AVFoundation format matching Wyoming PCM (16-bit interleaved integers, little-endian).
     static func avFormat(for format: AudioFormat) -> AVAudioFormat? {
         guard format.width == 2 else { return nil }

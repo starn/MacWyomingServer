@@ -346,6 +346,52 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(events.contains { if case .errorSent(let code, _) = $0 { return code == "unsupported-language" }; return false })
     }
 
+    func testAudioLevelLogged() async {
+        // Signal nul : silence numérique.
+        let logged = LoggedEvents()
+        let handler = WyomingSessionHandler(
+            stt: MockSTT(), tts: MockTTS(), describer: StaticDescriptionProvider(makeDescription()),
+            logger: { logged.append($0) }, send: { _ in })
+        await run(handler, [
+            WyomingEvent(type: "transcribe"), .audioStart(format16k),
+            .audioChunk(format16k, audio: Data(count: 3_200)), .audioStop(),
+        ])
+        XCTAssertTrue(logged.all.contains(.audioLevel(peakDBFS: -120, rmsDBFS: -120)))
+
+        // Onde carrée d'amplitude 16384 : pic = RMS = 20·log10(0,5) ≈ -6,02 dBFS.
+        var square = Data()
+        for i in 0..<1_600 {
+            let v: Int16 = i.isMultiple(of: 2) ? 16_384 : -16_384
+            withUnsafeBytes(of: v.littleEndian) { square.append(contentsOf: $0) }
+        }
+        let logged2 = LoggedEvents()
+        let handler2 = WyomingSessionHandler(
+            stt: MockSTT(), tts: MockTTS(), describer: StaticDescriptionProvider(makeDescription()),
+            logger: { logged2.append($0) }, send: { _ in })
+        // Découpage au milieu d'un échantillon : le reste doit être compté au bloc suivant.
+        await run(handler2, [
+            WyomingEvent(type: "transcribe"), .audioStart(format16k),
+            .audioChunk(format16k, audio: square.prefix(1_001)), .audioChunk(format16k, audio: square.dropFirst(1_001)),
+            .audioStop(),
+        ])
+        let level = logged2.all.compactMap { event -> (Double, Double)? in
+            if case .audioLevel(let peak, let rms) = event { return (peak, rms) }
+            return nil
+        }.first
+        XCTAssertNotNil(level)
+        XCTAssertEqual(level?.0 ?? 0, -6.0206, accuracy: 0.001)
+        XCTAssertEqual(level?.1 ?? 0, -6.0206, accuracy: 0.001)
+    }
+
+    func testAudioMeter() {
+        var meter = AudioMeter()
+        XCTAssertEqual(meter.peakDBFS, -120)
+        XCTAssertEqual(meter.rmsDBFS, -120)
+        meter.append(Data([0x00, 0x80])) // -32768
+        XCTAssertEqual(meter.sampleCount, 1)
+        XCTAssertEqual(meter.peakDBFS, 0, accuracy: 1e-9)
+    }
+
     // MARK: Langues & adresses
 
     func testLanguageMatching() {

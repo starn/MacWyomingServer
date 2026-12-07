@@ -63,12 +63,16 @@ final class VoiceServiceState: ServiceDescriptionProvider, @unchecked Sendable {
     /// send a previous voice identifier), the app's setting wins:
     /// 1. the voice from Settings if it is still installed;
     /// 2. otherwise the system default voice for the language (voice removed meanwhile).
-    func resolveVoice(requested: String?) -> AVSpeechSynthesisVoice? {
+    func resolveVoice(requested: String?, localLanguage: String? = nil) -> AVSpeechSynthesisVoice? {
         let (language, configured): (String, String?) = {
             lock.lock()
             defer { lock.unlock() }
             return (description.language, configuredVoiceID)
         }()
+        if let localLanguage, !ServiceDescription.primaryLanguageMatches(language, localLanguage) {
+            return AVSpeechSynthesisVoice(language: localLanguage)
+                ?? VoiceCatalog.usableVoices().first { ServiceDescription.primaryLanguageMatches($0.language, localLanguage) }
+        }
         if let voice = VoiceCatalog.installedVoice(identifier: configured) {
             return voice
         }
