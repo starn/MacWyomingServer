@@ -23,6 +23,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         let supportsWakeModels: Bool
         var audio: EchoMuseSocket?
         var playback: EchoMusePlayback?
+        var media: EchoMuseMediaPlayback?
         var listenState = "unknown"
         var muted = false
         var scheduleRinging = false
@@ -223,6 +224,18 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         }
         satellite.onVoiceMessage = { [weak self] peer, type, message in
             self?.handleVoice(peer, type: type, message: message)
+        }
+        satellite.onMediaCommand = { [weak self] command in
+            guard let self, let dot = self.dots[id], let media = dot.media else {
+                self?.log(.warning, "Media command declined: Echo audio is disconnected")
+                return
+            }
+            guard self.modelUploads[id] == nil else {
+                self.log(.warning, "Media command declined during a wake model upload")
+                return
+            }
+            let canPlay = self.active?.deviceID != id && !dot.scheduleRinging
+            media.command(command, canPlay: canPlay)
         }
         satellite.onAssistantLost = { [weak self] peer in
             guard let self, let turn = self.active, turn.assistant === peer else { return }
@@ -449,7 +462,19 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             }
             let previous = dot.audio
             dot.audio = socket
-            if previous !== socket { dot.playback = EchoMusePlayback(socket: socket) }
+            if previous !== socket {
+                dot.media?.stop()
+                let playback = EchoMusePlayback(socket: socket)
+                dot.playback = playback
+                let media = EchoMuseMediaPlayback(playback: playback, setVolume: { [weak dot] level in
+                    dot?.control.sendJSON(["type": "volume_set", "level": level])
+                }, changed: { [weak self, weak dot] status in
+                    guard let self, let dot, self.dots[id] === dot, dot.audio === socket else { return }
+                    self.satellites[id]?.setMediaStatus(status)
+                }, log: { [log] level, message in log(level, "\(id) · \(message)") })
+                dot.media = media
+                media.receivedVolume(dot.speakerLevel ?? dotParameters.volumeLevel ?? 64)
+            }
             if let previous, previous !== socket {
                 if active?.socket === previous { cancelActive(reason: "data_reconnected") }
                 previous.close()
@@ -546,6 +571,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             guard let level = message["level"] as? Int, (0...127).contains(level),
                   dot.speakerLevel != level else { return }
             dot.speakerLevel = level
+            dot.media?.receivedVolume(level)
             log(.info, "\(id) speaker level \(level)/127")
         case "playback_stats":
             let stats = message["stats"] as? [String: Any]
@@ -620,7 +646,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         let speech = speechState.snapshot()
         let language = speech.sttInstalled ? ScheduleLanguage(speech.language) : nil
         guard active == nil, dotParameters.wakeWordEnabled, !dot.muted, modelUploads[id] == nil,
-              dot.listenState == "local", let audio = dot.audio, dot.playback?.busy == false,
+              dot.listenState == "local", let audio = dot.audio, (dot.playback?.busy == false || dot.media?.active == true),
               language != nil || satellites[id]?.assistant != nil else {
             var reasons: [String] = []
             if let active { reasons.append("busy(active_dot=\(active.deviceID),active_session=\(active.sessionLabel))") }
@@ -639,6 +665,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             log(.info, "\(context) wake declined reasons=\(reasons.joined(separator: ", "))")
             return
         }
+        dot.media?.stop()
         let turn = Turn(deviceID: id, session: session, socket: audio, languageID: speech.language,
                         routingLanguage: language, parameters: dotParameters)
         active = turn
@@ -658,7 +685,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         let language = speech.sttInstalled ? ScheduleLanguage(speech.language) : nil
         let unavailable: String?
         if muted { unavailable = "muted" }
-        else if active != nil || modelUploads[id] != nil || dot.playback?.busy == true { unavailable = "busy" }
+        else if active != nil || modelUploads[id] != nil || (dot.playback?.busy == true && dot.media?.active != true) { unavailable = "busy" }
         else if dot.audio == nil { unavailable = "audio_unavailable" }
         else if language == nil && satellites[id]?.assistant == nil { unavailable = "assist_and_local_stt_unavailable" }
         else { unavailable = nil }
@@ -667,6 +694,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             return
         }
         guard let audio = dot.audio else { return }
+        dot.media?.stop()
         let turn = Turn(deviceID: id, session: nil, socket: audio, languageID: speech.language,
                         routingLanguage: language, parameters: dotParameters)
         active = turn
@@ -816,6 +844,9 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
             guard let self, let turn, let playback = self.dots[turn.deviceID]?.playback else { return }
             do {
                 let speech = try await EchoMusePlayback.speech(text, state: self.speechState, language: turn.languageID)
+                guard self.active === turn else { return }
+                await self.dots[turn.deviceID]?.media?.waitUntilStopped()
+                try Task.checkCancellation()
                 guard self.active === turn else { return }
                 let played = try await playback.play(EchoMusePlayback.chunks(speech)) {
                     self.showReplyRing(for: turn)
@@ -1121,6 +1152,9 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
 
     private func play(for turn: Turn) async throws {
         guard let playback = dots[turn.deviceID]?.playback else { throw CancellationError() }
+        await dots[turn.deviceID]?.media?.waitUntilStopped()
+        try Task.checkCancellation()
+        guard active === turn else { return }
         let played = try await playback.play(turn.reply) {
             showReplyRing(for: turn)
             log(.info, "\(turn.deviceID) session=\(turn.sessionLabel) forwarding Home Assistant TTS to the Echo Dot")
@@ -1142,17 +1176,21 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
     }
 
     private func readyForSchedule(_ id: String) -> Bool {
-        !stopping && active?.deviceID != id && modelUploads[id] == nil && dots[id]?.playback?.busy == false
+        !stopping && active?.deviceID != id && modelUploads[id] == nil && (dots[id]?.playback?.busy == false || dots[id]?.media?.active == true)
     }
 
     func setScheduleRinging(_ ringing: Bool, on id: String) {
         guard let dot = dots[id], dot.scheduleRinging != ringing else { return }
         dot.scheduleRinging = ringing
         if active?.deviceID != id { dot.restoreIdleRing() }
+        if !ringing { resumePendingMedia(on: id) }
     }
 
     func playSchedule(_ item: Schedule, announce: Bool) async -> Bool {
         guard readyForSchedule(item.dotID), let playback = dots[item.dotID]?.playback else { return false }
+        dots[item.dotID]?.media?.stop()
+        await dots[item.dotID]?.media?.waitUntilStopped()
+        guard readyForSchedule(item.dotID), dots[item.dotID]?.playback === playback else { return false }
         do {
             let played = try await playback.play(EchoMusePlayback.chunks(EchoMusePlayback.chime), leadFrames: 5)
             guard played, announce, readyForSchedule(item.dotID), dots[item.dotID]?.playback === playback else { return played }
@@ -1190,6 +1228,7 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         turn.routing?.cancel()
         if next == nil { dots[turn.deviceID]?.restoreIdleRing() }
         active = next
+        if next == nil { resumePendingMedia(on: turn.deviceID) }
     }
 
     private func cancelActive(reason: String, abortPipeline: Bool = true) {
@@ -1212,6 +1251,13 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         turn.deadline?.cancel()
         turn.replyInput.finish()
         if abortPipeline { turn.assistant?.requestVoice(start: false) }
+        resumePendingMedia(on: turn.deviceID)
+    }
+
+    private func resumePendingMedia(on id: String) {
+        guard !stopping, active?.deviceID != id, modelUploads[id] == nil,
+              let dot = dots[id], !dot.scheduleRinging else { return }
+        dot.media?.resumePending()
     }
 
     private func disconnected(_ socket: EchoMuseSocket) {
@@ -1223,6 +1269,8 @@ final class EchoMuseController: NSObject, @preconcurrency NetServiceDelegate {
         guard let dot = dots[id] else { return }
         if dot.control === socket || dot.audio === socket {
             if active?.deviceID == id { cancelActive(reason: "echo_disconnected") }
+            dot.media?.stop()
+            satellites[id]?.setMediaStatus(ESPHomeMediaPlayer.Status())
             dots.removeValue(forKey: id)
             onWakeUploadAvailability?(id, false)
             onAudioAvailability?(id, false)

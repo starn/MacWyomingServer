@@ -89,3 +89,63 @@ Wyoming en TCP brut n'est **ni chiffré ni authentifié**. Il est prévu pour un
 | 7 | Arrêter le serveur dans l'app pendant une commande | Home Assistant signale une erreur STT ; la fenêtre du menu indique 0 session |
 
 Le script reproduit exactement les appels de l'intégration Home Assistant : `Describe → Info.from_event`, `Transcribe(language) + AudioStart(16000, 2, 1) + AudioChunk… + AudioStop → Transcript`, puis `Synthesize → AudioChunk… → AudioStop`, assemblé en WAV comme le fait `tts.py`.
+
+## Lecteur multimédia Echo Dot
+
+Chaque satellite EchoMuse annonce aussi un lecteur ESPHome **Speaker**, avec un
+identifiant stable. Après avoir compilé et relancé cette version de Wyoming Server,
+rechargez l'entrée ESPHome de l'Echo dans Home Assistant pour découvrir l'entité.
+Affectez ce lecteur à la pièce de l'Echo (par exemple **Grenier**) et exposez-le à
+Assist dans **Paramètres → Assistants vocaux → Exposer**.
+
+Le lecteur prend en charge `media_player.play_media` avec une URL HTTP(S),
+l'arrêt, le volume et la sourdine. L'audio est lu **progressivement**, sans attendre
+la fin du fichier ni écrire de fichier temporaire. Les flux continus et les réponses
+HTTP chunked sont pris en charge ; l'ancienne limite de 64 Mio/120 secondes disparaît.
+La connexion expire après 30 secondes sans données réseau (hors tampon déjà reçu),
+avec une limite de session de sept jours.
+
+Le lecteur annonce **WAV PCM, 48 kHz, mono, 16 bits** dans ses capacités ESPHome.
+Home Assistant utilise son proxy ffmpeg pour transcoder progressivement les sources
+MP3, AAC, FLAC et les radios/HLS vers ce format. Les décodeurs de ces sources sont
+ainsi nécessaires sur Home Assistant, pas sur le Mac. Une URL passée avec
+`extra: {bypass_proxy: true}` doit déjà fournir un flux PCM WAV.
+Les playlists M3U/PLS/HLS ne sont pas interprétées directement par le Mac.
+
+Dans Music Assistant, utilisez le fournisseur **Home Assistant Media Players** et
+sélectionnez l'entité **Speaker** de l'Echo. Rechargez d'abord l'entrée ESPHome dans
+Home Assistant pour actualiser les formats annoncés, puis actualisez le lecteur
+côté Music Assistant. Les versions récentes de Music Assistant utilisent ces
+capacités et envoient directement le WAV adapté, sans double transcodage par HA.
+Si une ancienne version envoie encore du MP3/FLAC, choisissez **WAV / 48 kHz / 16 bits**
+dans les réglages audio du lecteur Music Assistant.
+
+Les octets HTTP sont mis en tampon avec une suspension/reprise du téléchargement
+selon la consommation du haut-parleur. Le tampon applicatif HTTP est plafonné à
+1 Mio, celui des paquets audio à 512 Kio ; aucun tampon ne croît avec la durée
+de la radio. L'arrêt annule aussi une lecture réseau en attente.
+Pause/reprise et les files d'attente internes au lecteur restent non implémentées ;
+Music Assistant peut gérer sa propre file via un flux continu.
+
+Pour le premier essai, placez un petit fichier WAV dans `/config/www/test.wav` sur
+Home Assistant et utilisez **Outils de développement → Actions** :
+
+```yaml
+action: media_player.play_media
+target:
+  entity_id: media_player.remplacer_par_le_lecteur_echo
+data:
+  media_content_id: "http://ADRESSE_HOME_ASSISTANT:8123/local/test.wav"
+  media_content_type: music
+```
+
+Remplacez l'identifiant par celui créé par Home Assistant. Le Mac doit pouvoir
+accéder à l'URL. Une nouvelle lecture remplace la précédente. L'arrêt attend la
+vidange du petit tampon déjà envoyé au Dot. Une activation vocale reçue ou une
+alarme interrompt la musique ; elle ne reprend pas automatiquement après la réponse.
+Une demande de lecture reçue pendant une interaction vocale attend la fin de la
+réponse (cela permet notamment « joue de la musique »). Elle attend aussi la fin
+d'une alarme ; une commande d'arrêt annule cette demande en attente.
+La capacité du firmware à détecter le mot d'activation pendant la lecture reste à
+vérifier sur le Dot ; le bouton d'action peut aussi interrompre la musique.
+La sourdine du lecteur concerne le haut-parleur, pas le microphone.

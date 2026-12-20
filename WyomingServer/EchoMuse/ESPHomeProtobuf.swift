@@ -4,6 +4,7 @@ import Foundation
 struct ESPHomeProtobuf {
     private(set) var encoded = Data()
     private var numbers: [Int: UInt64] = [:]
+    private var fixedNumbers: [Int: UInt32] = [:]
     private var blobs: [Int: [Data]] = [:]
 
     init() {}
@@ -24,7 +25,10 @@ struct ESPHomeProtobuf {
                 let end = position + Int(bytes)
                 blobs[field, default: []].append(Data(data[position..<end]))
                 position = end
-            case 5: position += 4
+            case 5:
+                guard data.endIndex - position >= 4 else { throw EchoMuseFailure("Truncated ESPHome fixed32 field.") }
+                fixedNumbers[field] = (0..<4).reduce(UInt32(0)) { $0 | UInt32(data[position + $1]) << ($1 * 8) }
+                position += 4
             default: throw EchoMuseFailure("Unsupported ESPHome protobuf wire type.")
             }
             guard position <= data.endIndex else { throw EchoMuseFailure("Truncated ESPHome protobuf field.") }
@@ -32,6 +36,7 @@ struct ESPHomeProtobuf {
     }
 
     func number(_ field: Int) -> UInt64 { numbers[field, default: 0] }
+    func uint32(_ field: Int) -> UInt32? { fixedNumbers[field] }
     func bytes(_ field: Int) -> Data? { blobs[field]?.last }
 
     /// VoiceAssistantEventResponse carries repeated name/value pairs in field 2.

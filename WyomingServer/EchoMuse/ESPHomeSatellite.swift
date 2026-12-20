@@ -9,10 +9,12 @@ final class ESPHomeSatellite {
     private let discovery: ESPHomeDiscovery
     private var peers: [ObjectIdentifier: ESPHomeConnection] = [:]
     private(set) var assistant: ESPHomeConnection?
+    private var mediaStatus = ESPHomeMediaPlayer.Status()
     private var voiceInteraction = false
     var hasAPIConnection: Bool { peers.values.contains { $0.isAPIConnected } }
     private var stopping = false
     private let log: (LogEntry.Level, String) -> Void
+    var onMediaCommand: ((ESPHomeMediaPlayer.Command) -> Void)?
     var onVoiceMessage: ((ESPHomeConnection, ESPHomeConnection.Message, ESPHomeProtobuf) -> Void)?
     var onAssistantLost: ((ESPHomeConnection) -> Void)?
 
@@ -69,6 +71,11 @@ final class ESPHomeSatellite {
         for peer in Array(peers.values) { peer.setVoiceInteraction(active) }
     }
 
+    func setMediaStatus(_ status: ESPHomeMediaPlayer.Status) {
+        mediaStatus = status
+        for peer in Array(peers.values) { peer.setMediaStatus(status) }
+    }
+
     private func accept(_ connection: NWConnection) {
         guard peers.count < 8 else {
             connection.cancel()
@@ -83,6 +90,8 @@ final class ESPHomeSatellite {
         }
         let peer = ESPHomeConnection(connection: connection, configuration: configuration, log: log)
         peer.setVoiceInteraction(voiceInteraction)
+        peer.setMediaStatus(mediaStatus)
+        peer.onMediaCommand = { [weak self] command in self?.onMediaCommand?(command) }
         peers[ObjectIdentifier(peer)] = peer
         peer.onSubscribe = { [weak self] peer, enabled in
             guard let self else { return }
@@ -127,6 +136,7 @@ final class ESPHomeConnection {
         case deviceInfoRequest = 9, deviceInfoResponse = 10
         case listEntitiesRequest = 11, listBinarySensor = 12, listEntitiesDone = 19
         case subscribeStates = 20, binarySensorState = 21
+        case listMediaPlayer = 63, mediaPlayerState = 64, mediaPlayerCommand = 65
         case subscribeVoice = 89, voiceRequest = 90, voiceResponse = 91, voiceEvent = 92
         case voiceAudio = 106, voiceAnnounceFinished = 120
         case voiceConfigurationRequest = 121, voiceConfigurationResponse = 122
@@ -148,10 +158,12 @@ final class ESPHomeConnection {
     private var open = true
     private var closing = false
     private var subscribedToStates = false
+    private var mediaStatus = ESPHomeMediaPlayer.Status()
     private var voiceInteraction = false
     private let log: (LogEntry.Level, String) -> Void
     var isAPIConnected: Bool { open && !closing && stage == .connected }
 
+    var onMediaCommand: ((ESPHomeMediaPlayer.Command) -> Void)?
     var onSubscribe: ((ESPHomeConnection, Bool) -> Void)?
     var onVoiceMessage: ((ESPHomeConnection, Message, ESPHomeProtobuf) -> Void)?
     var onClose: ((ESPHomeConnection) -> Void)?
@@ -203,6 +215,12 @@ final class ESPHomeConnection {
         guard voiceInteraction != active else { return }
         voiceInteraction = active
         if subscribedToStates { send(.binarySensorState, ESPHomeVoiceInteractionSensor.state(active)) }
+    }
+
+    func setMediaStatus(_ status: ESPHomeMediaPlayer.Status) {
+        guard mediaStatus != status else { return }
+        mediaStatus = status
+        if subscribedToStates { send(.mediaPlayerState, status.payload) }
     }
 
     func requestVoice(start: Bool) {
@@ -397,11 +415,16 @@ final class ESPHomeConnection {
             log(.info, "ESPHome device info sent (voice and API audio advertised)")
         case .listEntitiesRequest:
             send(.listBinarySensor, ESPHomeVoiceInteractionSensor.info())
+            send(.listMediaPlayer, ESPHomeMediaPlayer.info())
             send(.listEntitiesDone)
-            log(.info, "ESPHome entity list sent (Wyoming voice interaction)")
+            log(.info, "ESPHome entity list sent (voice interaction and speaker)")
         case .subscribeStates:
             subscribedToStates = true
+            send(.mediaPlayerState, mediaStatus.payload)
             send(.binarySensorState, ESPHomeVoiceInteractionSensor.state(voiceInteraction))
+        case .mediaPlayerCommand:
+            do { onMediaCommand?(try ESPHomeMediaPlayer.Command(payload)) }
+            catch { log(.warning, "ESPHome media command rejected: \(error.localizedDescription)") }
         case .subscribeVoice:
             let subscribe = payload.number(1) != 0
             let flags = payload.number(2)
